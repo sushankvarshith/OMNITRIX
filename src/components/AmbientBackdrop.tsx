@@ -18,6 +18,7 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
     if (!ctx) return;
 
     let animId = 0;
+    let paused = document.visibilityState === 'hidden';
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     const resize = () => {
@@ -80,16 +81,23 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({
         ctx.fill();
       }
 
-      if (!reducedMotion) {
+      if (!reducedMotion && !paused) {
         animId = requestAnimationFrame(render);
       }
     };
+    const onVisibility = () => {
+      paused = document.visibilityState === 'hidden';
+      cancelAnimationFrame(animId);
+      if (!paused && !reducedMotion) render();
+    };
 
     render();
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [glowIntensity, reducedMotion]);
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { LiveWorkspace } from './pages/LiveWorkspace';
+const LiveWorkspace = React.lazy(() => import('./pages/LiveWorkspace').then(module => ({ default: module.LiveWorkspace })));
 import { request } from './services/liveApi';
 import { staticDemo } from './services/demoMode';
 import { omnitrixApi } from './services/omnitrixApi';
@@ -661,7 +661,7 @@ function OmnitrixRootShell() {
 
 function RoutedWorkspace() {
   const { route } = useOmnitrixOS();
-  return route === '/' ? <OmnitrixRootShell /> : <LiveWorkspace />;
+  return route === '/' ? <OmnitrixRootShell /> : <React.Suspense fallback={<div className="auth-screen auth-loading" role="status"><p>Loading workspace…</p></div>}><LiveWorkspace /></React.Suspense>;
 }
 
 export default function App() {
