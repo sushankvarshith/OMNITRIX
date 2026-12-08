@@ -1,0 +1,6 @@
+{
+  "name": "OMNITRIX — Next Generation Alien Interface",
+  "description": "Interactive futuristic 3D Omnitrix alien operating system featuring radial orbital selection, holographic AI assistant, species database, transformations, and DNA scanner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

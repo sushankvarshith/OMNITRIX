@@ -1,0 +1,1 @@
+"""DANER voice interface (browser-based STT/TTS)."""
