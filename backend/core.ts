@@ -49,8 +49,13 @@ export function passwordHash(password: string) {
   return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
 }
 export function passwordMatches(password: string, encoded: string) {
-  const [salt, digest] = encoded.split(':');
-  return timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(digest, 'hex'));
+  const [salt, digest, ...extra] = String(encoded || '').split(':');
+  if (!salt || !digest || extra.length || !/^[a-f0-9]{128}$/i.test(digest)) return false;
+  try {
+    return timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(digest, 'hex'));
+  } catch {
+    return false;
+  }
 }
 export const tools = ['text.generate', 'knowledge.answer', 'files.write', 'files.list'] as const;
 export const configSchema = z.object({

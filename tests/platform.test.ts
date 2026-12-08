@@ -11,7 +11,7 @@ const dir = mkdtempSync(path.join(process.env.TEMP || tmpdir(), 'omnitrix-test-'
 process.env.DATABASE_PATH = path.join(dir, 'test.sqlite');
 process.env.GEMINI_API_KEY = '';
 const { api } = await import('../backend/api');
-const { db, validatePackage, hash } = await import('../backend/core');
+const { db, validatePackage, hash, passwordMatches } = await import('../backend/core');
 const { tick } = await import('../backend/worker');
 const app = express(); app.use(express.json()); app.use('/api/v1', api);
 const server = app.listen(0, '127.0.0.1');
@@ -173,6 +173,7 @@ test('strict schemas reject arbitrary tools and secret-bearing packages', async 
   assert.equal((await call('/agents', 'POST', { name: 'Unsafe', instructions: 'Execute a command', tools: ['shell.exec'] })).status, 400);
   assert.equal((await call('/agents', 'POST', { name: 'Unsafe', instructions: 'Execute a command', mode: 'cloud', tools: ['files.write'] })).status, 400);
   assert.throws(() => validatePackage({ payload: { schema: 'omniagent/1', apiKey: 'secret' }, checksum: '0'.repeat(64) }));
+  assert.equal(passwordMatches('anything', 'corrupt-database-value'), false);
 });
 
 test('authentication input rejects unknown fields and normalizes email', async () => {
