@@ -14,14 +14,25 @@ if (!process.env.GEMINI_API_KEY) {
 }
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:"
+    );
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   res.setHeader('Cache-Control', 'no-store');
   next();
 });
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '256kb', strict: true }));
 app.use('/api/v1', api);
 
 // DANER automation backend proxy (Python FastAPI at port 8741)
@@ -133,7 +144,8 @@ if (process.env.NODE_ENV === 'production') {
   app.use(vite.middlewares);
 }
 app.use((error: any, _req: any, res: any, _next: any) => {
-  res.status(error.status || 500).json({ error: { code: 'REQUEST_FAILED', message: error.status === 413 ? 'Request exceeds 1 MB.' : error instanceof SyntaxError ? 'Invalid JSON.' : 'Server error.' } });
+  const status = error.status || 500;
+  res.status(status).json({ error: { code: status === 413 ? 'PAYLOAD_TOO_LARGE' : error instanceof SyntaxError ? 'INVALID_JSON' : 'REQUEST_FAILED', message: status === 413 ? 'Request exceeds 256 KB.' : error instanceof SyntaxError ? 'Invalid JSON.' : 'Server error.' } });
 });
 const stopWorker = process.env.EMBEDDED_WORKER === 'false' ? () => {} : startWorker();
 const port = Number(process.env.PORT || 3000);

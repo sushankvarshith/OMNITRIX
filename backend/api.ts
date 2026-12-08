@@ -32,7 +32,7 @@ api.use((req: any, res, next) => {
   next();
 });
 api.get('/health', (_req, res) => res.json({ status: 'ok', modelConfigured: !!process.env.GEMINI_API_KEY, model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', runtimeVersion: '1.0.0' }));
-const credentials = z.object({ email: z.string().email().max(254).transform(v => v.toLowerCase()), password: z.string().min(10).max(128), name: z.string().min(2).max(100).optional() });
+const credentials = z.object({ email: z.string().trim().email().max(254).transform(v => v.toLowerCase()), password: z.string().min(10).max(128), name: z.string().trim().min(2).max(100).optional() }).strict();
 for (const action of ['register', 'login']) api.post(`/auth/${action}`, wrap((req: any, res: any) => {
   const c = credentials.parse(req.body);
   let user: any = db.prepare('SELECT * FROM users WHERE email=?').get(c.email);

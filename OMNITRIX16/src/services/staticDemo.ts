@@ -8,6 +8,7 @@ const health = { status: 'online', modelConfigured: false, model: 'Browser simul
 const defaults = { mode: 'cloud', tools: ['text.generate'], timeout: 120, maxSteps: 6 };
 type Row = Record<string, any>;
 type Workspace = Record<'agents' | 'versions' | 'tasks' | 'conversations' | 'devices' | 'packages' | 'files' | 'activity', Row[]>;
+const collectionNames = ['agents', 'versions', 'tasks', 'conversations', 'devices', 'packages', 'files', 'activity'] as const;
 
 function initial(): Workspace {
   const agents = agentCatalog.map(({ key, name, description, instructions, tools }) => ({
@@ -34,6 +35,18 @@ function reply(text: string, db: Workspace) {
   if (/\b(email|gmail|inbox)\b/i.test(text)) return 'Sample inbox: one message from the judging team, “Your showcase slot is confirmed.” This is sample data; no mailbox was accessed.';
   if (/^open\s+/i.test(text)) return `Launch preview: ${text.replace(/^open\s+/i, '').slice(0, 120)}. The browser simulator leaves applications closed.`;
   return `Demo preview for “${text.slice(0, 180)}”. Try “workspace status” for a live count or “what time is it?” for the browser clock.`;
+}
+function loadWorkspace(): Workspace {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) || 'null');
+    if (!parsed || typeof parsed !== 'object') return initial();
+    const candidate = parsed as Record<string, unknown>;
+    if (!collectionNames.every(name => Array.isArray(candidate[name]))) return initial();
+    return candidate as Workspace;
+  } catch {
+    // Corrupt or unavailable browser storage should never blank the application.
+    return initial();
+  }
 }
 function draftConfig(prompt: string) {
   const config = { ...defaults, name: prompt.split(/\s+/).slice(0, 5).join(' '), description: prompt, instructions: prompt };
@@ -180,13 +193,19 @@ export async function demoRequest(path: string, method = 'GET', body: any = {}):
       return {};
     }
     const saved = localStorage.getItem(key);
-    const db: Workspace = saved ? JSON.parse(saved) : initial();
+    const db = loadWorkspace();
     const result = await dispatch(db, path, method, body || {});
     if (method !== 'GET' && !/bootstrap|ensure-running|\/voice\//.test(path)) {
       db.activity.unshift({ id: id(), action: `${method} ${path}`, createdAt: now() });
       db.activity.length = Math.min(db.activity.length, 100);
     }
-    if (!saved || method !== 'GET') localStorage.setItem(key, JSON.stringify(db));
+    if (!saved || method !== 'GET') {
+      try {
+        localStorage.setItem(key, JSON.stringify(db));
+      } catch {
+        throw new Error('Browser storage is unavailable or full. Export your demo data and try again.');
+      }
+    }
     return result;
   };
   return navigator.locks ? navigator.locks.request(key, run) : run();

@@ -174,3 +174,20 @@ test('strict schemas reject arbitrary tools and secret-bearing packages', async 
   assert.equal((await call('/agents', 'POST', { name: 'Unsafe', instructions: 'Execute a command', mode: 'cloud', tools: ['files.write'] })).status, 400);
   assert.throws(() => validatePackage({ payload: { schema: 'omniagent/1', apiKey: 'secret' }, checksum: '0'.repeat(64) }));
 });
+
+test('authentication input rejects unknown fields and normalizes email', async () => {
+  const invalid = await call('/auth/register', 'POST', {
+    email: 'hardening@example.com',
+    password: 'another-secure-password',
+    name: 'Second',
+    role: 'admin',
+  });
+  assert.equal(invalid.status, 400);
+  const valid = await call('/auth/register', 'POST', {
+    email: 'HARDENING@example.com',
+    password: 'another-secure-password',
+    name: 'Second',
+  });
+  assert.equal(valid.status, 200);
+  assert.equal(valid.body.user.email, 'hardening@example.com');
+});

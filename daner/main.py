@@ -20,7 +20,7 @@ if _ROOT_DIR not in sys.path:
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ConfigDict
 
 from daner.config import (
     DANER_API_HOST, DANER_API_PORT, LLM_PROVIDER, is_provider_configured,
@@ -88,11 +88,12 @@ def _emit_event(task_id: str, event: str, data: dict):
 
 # ── Pydantic models ──
 class PlanRequest(BaseModel):
-    command: str
-    execution_mode: str = "cloud"
-    device_name: str = "Cloud Core"
-    capabilities: list[str] = ["cloud-reasoning"]
-    context_label: str = "General Command"
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(min_length=1, max_length=20_000)
+    execution_mode: str = Field(default="cloud", max_length=32)
+    device_name: str = Field(default="Cloud Core", max_length=200)
+    capabilities: list[str] = Field(default_factory=lambda: ["cloud-reasoning"], max_length=32)
+    context_label: str = Field(default="General Command", max_length=200)
 
 
 class PlanResponse(BaseModel):
@@ -110,29 +111,34 @@ class PlanResponse(BaseModel):
 
 
 class ExecuteRequest(BaseModel):
-    command: str
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(min_length=1, max_length=20_000)
     task_id: str | None = None
-    execution_mode: str = "cloud"
-    agent_id: str | None = None
+    execution_mode: str = Field(default="cloud", max_length=32)
+    agent_id: str | None = Field(default=None, max_length=128)
 
 
 class ApproveRequest(BaseModel):
-    task_id: str
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=1, max_length=128)
     approved: bool
 
 
 class CancelRequest(BaseModel):
-    task_id: str
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=1, max_length=128)
 
 
 class GmailConfigRequest(BaseModel):
-    address: str
-    app_password: str
-    user_id: str = "default"
+    model_config = ConfigDict(extra="forbid")
+    address: str = Field(min_length=3, max_length=254)
+    app_password: str = Field(min_length=1, max_length=128)
+    user_id: str = Field(default="default", min_length=1, max_length=128)
 
 
 class VoiceStartRequest(BaseModel):
-    last_spoken: str = ""
+    model_config = ConfigDict(extra="forbid")
+    last_spoken: str = Field(default="", max_length=2_000)
 
 
 class HealthResponse(BaseModel):
@@ -170,7 +176,7 @@ async def lifespan(app: FastAPI):
     logger.info("DANER backend shutting down...")
 
 
-app = FastAPI(title="OMNITRIX DANER Backend", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="OMNITRIX DANER Backend", version="1.0.0", lifespan=lifespan, docs_url=None if os.getenv("DANER_DISABLE_DOCS", "true").lower() == "true" else "/docs", redoc_url=None)
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", DANER_API_HOST])
 
