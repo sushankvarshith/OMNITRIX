@@ -2,10 +2,12 @@ import type { OsRoute } from '../types/os';
 
 export type OmnitrixDialId =
   | 'daner'
+  | 'delegator'
   | 'deep-research'
   | 'smart-tutor'
   | 'screen-observer'
   | 'call-receiver'
+  | 'codepartner'
   | 'my-agents';
 
 export interface OmnitrixDialOption {
@@ -19,20 +21,28 @@ export interface OmnitrixDialOption {
 
 export const OMNITRIX_DIAL_OPTIONS: OmnitrixDialOption[] = [
   {
+    id: 'delegator',
+    label: 'DELEGATOR',
+    shortLabel: 'DELEGATOR',
+    description: 'One Command. Multiple Agents. Complete Execution.',
+    route: '/delegator',
+    code: '01',
+  },
+  {
     id: 'daner',
     label: 'DANER',
     shortLabel: 'DANER',
     description: 'Autonomous action planner & isolated execution core.',
     route: '/daner',
-    code: '01',
+    code: '02',
   },
   {
     id: 'deep-research',
-    label: 'Deep Research Agent',
-    shortLabel: 'DEEP RESEARCH',
-    description: 'Multi-phase inquiry & cited evidence synthesis.',
+    label: 'RESEARCHIX',
+    shortLabel: 'RESEARCHIX',
+    description: 'Explore Beyond Answers — evidence-grounded autonomous research.',
     route: '/agents/research',
-    code: '02',
+    code: '03',
   },
   {
     id: 'smart-tutor',
@@ -40,15 +50,15 @@ export const OMNITRIX_DIAL_OPTIONS: OmnitrixDialOption[] = [
     shortLabel: 'SMART TUTOR',
     description: 'Source-grounded study guidance & interactive quizzes.',
     route: '/agents/tutor',
-    code: '03',
+    code: '04',
   },
   {
     id: 'screen-observer',
-    label: 'Smart Screen Observer',
-    shortLabel: 'SCREEN OBSERVER',
-    description: 'Multimodal UI & display frame visual diagnostics.',
+    label: 'SCREENIX',
+    shortLabel: 'SCREENIX',
+    description: 'Ask questions aloud about your explicitly shared screen.',
     route: '/agents/observer',
-    code: '04',
+    code: '05',
   },
   {
     id: 'call-receiver',
@@ -56,7 +66,15 @@ export const OMNITRIX_DIAL_OPTIONS: OmnitrixDialOption[] = [
     shortLabel: 'AI CALL RECEIVER',
     description: 'Voice greeting policy, escalation & call summary.',
     route: '/agents/call-receiver',
-    code: '05',
+    code: '06',
+  },
+  {
+    id: 'codepartner',
+    label: 'CODEPARTNER',
+    shortLabel: 'CODEPARTNER',
+    description: 'Your Code. Your Vision. Your AI Partner.',
+    route: '/agents/codepartner',
+    code: '07',
   },
   {
     id: 'my-agents',
@@ -64,7 +82,7 @@ export const OMNITRIX_DIAL_OPTIONS: OmnitrixDialOption[] = [
     shortLabel: 'MY AGENTS',
     description: 'Isolated intelligence vault for every agent module.',
     route: '/my-agents',
-    code: '06',
+    code: '08',
   },
 ];
 

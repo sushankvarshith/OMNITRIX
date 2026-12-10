@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, MicOff, Zap } from 'lucide-react';
 import { useAgentLifecycle } from './AgentLifecycle';
 import { useOmnitrixOS } from './useOmnitrixOS';
@@ -6,14 +6,25 @@ import { useAuth } from '../auth/AuthGate';
 import { omnitrixApi } from '../services/omnitrixApi';
 import { useOmniToast } from '../components/ui/OmniKit';
 import { soundEngine } from '../utils/soundEngine';
+import {
+  DanerAudioAnalyzer,
+  type DanerAudioMetrics,
+  DANER_VOICE_CONFIG,
+  isVerifiedMaleVoice,
+  selectStrictMaleVoice,
+} from '../utils/danerAudio';
+import type { DanerVisualState } from '../components/3d/DanerCore3D';
 import type { ApprovalPayload, OsTask, TaskStep } from '../types/os';
 
 export type DanerAutomationState =
+  | 'DEACTIVATED'
+  | 'ACTIVATING'
   | 'STANDBY'
   | 'LISTENING'
   | 'UNDERSTANDING'
   | 'PLANNING'
   | 'EXECUTING'
+  | 'SPEAKING'
   | 'AWAITING_APPROVAL'
   | 'VERIFYING'
   | 'COMPLETED'
@@ -26,6 +37,9 @@ export interface DanerHistoryItem {
   reply: string;
   timestamp: string;
   state: DanerAutomationState;
+  toolsUsed?: string[];
+  summary?: string;
+  error?: string;
 }
 
 export interface DanerGmailStatus {
@@ -38,6 +52,11 @@ export interface DanerGmailStatus {
 interface DanerContextValue {
   isDanerActive: boolean;
   automationState: DanerAutomationState;
+  visualState: DanerVisualState;
+  executionStageLabel: string;
+  backendConnected: boolean | null;
+  isSpeaking: boolean;
+  audioMetricsRef: React.MutableRefObject<DanerAudioMetrics>;
   runningCount: number;
   selectedDeviceId: string;
   setSelectedDeviceId: (id: string) => void;
@@ -49,10 +68,16 @@ interface DanerContextValue {
   isListening: boolean;
   bgVoiceActive: boolean;
   liveTranscript: string;
+  voiceLanguage: 'auto' | 'en-IN' | 'te-IN';
+  setVoiceLanguage: (language: 'auto' | 'en-IN' | 'te-IN') => void;
   toggleMicrophone: () => void;
+  activateDaner: () => Promise<void>;
+  deactivateDaner: () => Promise<void>;
+  stopSpeaking: () => void;
   availableVoices: SpeechSynthesisVoice[];
   selectedVoiceUri: string;
   setSelectedVoiceUri: (uri: string) => void;
+  activeVoiceLabel: string;
   commandHistory: DanerHistoryItem[];
   activeReply: string;
   errorMessage: string | null;
@@ -76,26 +101,14 @@ interface DanerContextValue {
 
 const DanerContext = createContext<DanerContextValue | null>(null);
 
-function pickBestVoice(voices: SpeechSynthesisVoice[], preferredUri?: string): SpeechSynthesisVoice | null {
-  if (!voices.length) return null;
-  if (preferredUri) {
-    const exact = voices.find((v) => v.voiceURI === preferredUri);
-    if (exact) return exact;
-  }
-  const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
-  const pool = enVoices.length ? enVoices : voices;
-  const score = (v: SpeechSynthesisVoice): number => {
-    const n = v.name.toLowerCase();
-    let s = 0;
-    if (n.includes('natural') || n.includes('neural')) s += 50;
-    if (n.includes('online')) s += 25;
-    if (n.includes('guy') || n.includes('ryan') || n.includes('andrew') || n.includes('brian') || n.includes('aria') || n.includes('jenny') || n.includes('sonia')) s += 20;
-    if (n.includes('google uk english male') || n.includes('google us english')) s += 15;
-    if (v.lang.toLowerCase() === 'en-us' || v.lang.toLowerCase() === 'en-gb') s += 5;
-    if (n.includes('david') || n.includes('zira')) s -= 10;
-    return s;
-  };
-  return [...pool].sort((a, b) => score(b) - score(a))[0] ?? null;
+function inferExecutionStage(cmd: string): string {
+  const low = cmd.toLowerCase();
+  if (/(email|gmail|inbox|mail)/.test(low)) return 'Reading your emails...';
+  if (/(search|find|paper|arxiv|google|youtube)/.test(low)) return 'Searching the web...';
+  if (/(report|word|ppt|excel|pdf|document)/.test(low)) return 'Preparing your report...';
+  if (/(battery|cpu|gpu|ram|system)/.test(low)) return 'Inspecting system telemetry...';
+  if (/(folder|file|zip|desktop|documents)/.test(low)) return 'Managing local files...';
+  return 'Executing requested action...';
 }
 
 function formatForSpeech(raw: string): string {
@@ -103,8 +116,33 @@ function formatForSpeech(raw: string): string {
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[*_`#>[\]]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 380);
+    .trim();
+}
+
+function splitSpeechIntoChunks(text: string, maxLength = 220): string[] {
+  const sentences = text.match(/[^.!?]+[.!?]*/g) ?? [text];
+  const chunks: string[] = [];
+  let current = '';
+  for (const sentence of sentences) {
+    const part = sentence.trim();
+    if (!part) continue;
+    if (part.length > maxLength) {
+      if (current) chunks.push(current);
+      current = '';
+      for (let i = 0; i < part.length; i += maxLength) {
+        chunks.push(part.slice(i, i + maxLength));
+      }
+      continue;
+    }
+    if (current && `${current} ${part}`.length > maxLength) {
+      chunks.push(current);
+      current = part;
+    } else {
+      current = current ? `${current} ${part}` : part;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
 }
 
 function isEchoTranscript(transcript: string, lastSpoken: string, lastSpokenAt: number): boolean {
@@ -125,20 +163,25 @@ function isEchoTranscript(transcript: string, lastSpoken: string, lastSpokenAt: 
 
 export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
-  const { agents, activateBuiltin } = useAgentLifecycle();
+  const { agents, activateBuiltin, setStatus } = useAgentLifecycle();
   const { route, navigate, devices, executionMode, addTask, updateTask, logAudit, recordMeasuredUsage } = useOmnitrixOS();
   const { pushToast } = useOmniToast();
 
   const danerAgent = agents.find((a) => a.builtinKey === 'daner');
   const [currentPath, setCurrentPath] = useState(() => (typeof window !== 'undefined' ? window.location.pathname : '/'));
-  const isDanerActive = danerAgent?.status === 'ACTIVE' || currentPath === '/daner';
+  const [manualOffline, setManualOffline] = useState(false);
+  const isDanerActive = !manualOffline && danerAgent?.status === 'ACTIVE';
 
-  const [automationState, setAutomationState] = useState<DanerAutomationState>('STANDBY');
+  const [automationState, setAutomationState] = useState<DanerAutomationState>(isDanerActive ? 'ACTIVATING' : 'DEACTIVATED');
+  const [executionStageLabel, setExecutionStageLabel] = useState('Executing requested action...');
+  const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [runningCount, setRunningCount] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(devices[0]?.id ?? 'dev-cloud-core');
   const [commandInput, setCommandInput] = useState('');
   const [attachedFileName, setAttachedFileName] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(true);
+  const [voiceLanguage, setVoiceLanguage] = useState<'auto' | 'en-IN' | 'te-IN'>('auto');
   const [isListening, setIsListening] = useState(false);
   const [bgVoiceActive, setBgVoiceActive] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -160,6 +203,9 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const consumedResultCountRef = useRef(0);
   const lastResultsLenRef = useRef(0);
   const pendingSpeechRef = useRef('');
+  const finalSpeechRef = useRef('');
+  const interimSpeechRef = useRef('');
+  const speechResultOffsetRef = useRef(0);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const isSpeakingRef = useRef(false);
   const micOnRef = useRef(micOn);
@@ -171,12 +217,21 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const selectedVoiceUriRef = useRef(selectedVoiceUri);
   const lastBgSeqRef = useRef(0);
   const recFailCountRef = useRef(0);
+  const noResultEndCountRef = useRef(0);
+  const recGotResultRef = useRef(false);
   const recStartedAtRef = useRef(0);
   const useNativeFallbackRef = useRef(false);
   const autoActivatedRef = useRef(false);
+  const activatingLockRef = useRef(false);
+  const pendingGreetingRef = useRef(false);
   const currentPathRef = useRef(currentPath);
+  const requestSeqRef = useRef(0);
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const lastSubmittedRef = useRef<{ cmd: string; at: number }>({ cmd: '', at: 0 });
+  const audioAnalyzerRef = useRef<DanerAudioAnalyzer>(new DanerAudioAnalyzer());
+  const audioMetricsRef = useRef<DanerAudioMetrics>(audioAnalyzerRef.current.metrics);
   const submitCommandRef = useRef<(cmd: string) => void>(() => {});
-  const speakReplyRef = useRef<(text: string) => void>(() => {});
+  const speakReplyRef = useRef<(text: string, opts?: { isGreeting?: boolean }) => void>(() => {});
   const startListeningRef = useRef<() => void>(() => {});
   const selectedDevice = devices.find((d) => d.id === selectedDeviceId) ?? devices[0];
   const gmailUserId = user?.id || 'default';
@@ -191,27 +246,45 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCurrentPath(window.location.pathname);
       currentPathRef.current = window.location.pathname;
     };
+    const onDialActivate = () => {
+      setManualOffline(false);
+      greetedRef.current = false;
+      setAutomationState('ACTIVATING');
+    };
     window.addEventListener('popstate', onNav);
     window.addEventListener('omnitrix-navigate', onNav as EventListener);
+    window.addEventListener('daner-dial-activate', onDialActivate as EventListener);
     return () => {
       window.removeEventListener('popstate', onNav);
       window.removeEventListener('omnitrix-navigate', onNav as EventListener);
+      window.removeEventListener('daner-dial-activate', onDialActivate as EventListener);
     };
   }, []);
 
-  // Ensure visiting /daner via any link/URL activates DANER persistently across agent switches
+  // Keep local state in sync when agent is paused externally (e.g. from My Agents or Deactivate)
   useEffect(() => {
-    if (danerAgent?.status === 'PAUSED') {
+    if (danerAgent && danerAgent.status !== 'ACTIVE') {
       autoActivatedRef.current = false;
+      setAutomationState('DEACTIVATED');
+    }
+  }, [danerAgent]);
+
+  // Real-time 60 FPS Web Audio amplitude sampling into mutable ref (zero React re-renders)
+  useEffect(() => {
+    if (!isDanerActive) {
+      audioAnalyzerRef.current.stopMic();
       return;
     }
-    if (currentPath === '/daner' && danerAgent && danerAgent.status !== 'ACTIVE' && !autoActivatedRef.current) {
-      autoActivatedRef.current = true;
-      void activateBuiltin('daner').catch(() => {
-        autoActivatedRef.current = false;
-      });
-    }
-  }, [activateBuiltin, currentPath, danerAgent]);
+    let rafId = 0;
+    const tick = () => {
+      rafId = requestAnimationFrame(tick);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const mode = isSpeakingRef.current ? 'tts' : isListening ? 'mic' : 'idle';
+      audioAnalyzerRef.current.sample(mode);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isDanerActive, isListening]);
 
   useEffect(() => {
     micOnRef.current = micOn;
@@ -228,10 +301,15 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const syncVoices = () => {
-      const list = window.speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith('en'));
-      if (list.length) {
-        setAvailableVoices(list);
-        setSelectedVoiceUri((prev) => prev || (pickBestVoice(list)?.voiceURI ?? ''));
+      const maleVoices = window.speechSynthesis
+        .getVoices()
+       .filter((v) => /^en([-_]|$)/i.test(v.lang) && isVerifiedMaleVoice(v));
+      setAvailableVoices(maleVoices);
+      if (maleVoices.length) {
+        setSelectedVoiceUri((prev) => {
+          if (prev && maleVoices.some((v) => v.voiceURI === prev)) return prev;
+          return selectStrictMaleVoice(maleVoices)?.voiceURI ?? maleVoices[0].voiceURI;
+        });
       }
     };
     syncVoices();
@@ -256,6 +334,9 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       speechFlushTimerRef.current = null;
     }
     pendingSpeechRef.current = '';
+    finalSpeechRef.current = '';
+    interimSpeechRef.current = '';
+    speechResultOffsetRef.current = 0;
     setLiveTranscript('');
   }, []);
 
@@ -263,6 +344,7 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     clearPendingSpeech();
     consumedResultCountRef.current = 0;
     lastResultsLenRef.current = 0;
+    speechResultOffsetRef.current = 0;
     try {
       recognitionRef.current?.abort?.();
       recognitionRef.current?.stop();
@@ -334,10 +416,15 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         window.clearTimeout(speechFlushTimerRef.current);
         speechFlushTimerRef.current = null;
       }
-      const fullText = pendingSpeechRef.current.replace(/\s+/g, ' ').trim();
-      consumedResultCountRef.current = lastResultsLenRef.current;
-      pendingSpeechRef.current = '';
-      setLiveTranscript('');
+       const fullText = `${finalSpeechRef.current} ${interimSpeechRef.current}`
+         .replace(/\s+/g, ' ')
+         .trim();
+       consumedResultCountRef.current = lastResultsLenRef.current;
+       speechResultOffsetRef.current = lastResultsLenRef.current;
+       pendingSpeechRef.current = '';
+       finalSpeechRef.current = '';
+       interimSpeechRef.current = '';
+       setLiveTranscript('');
       if (!fullText) return;
       if (isSpeakingRef.current || isEchoTranscript(fullText, lastSpokenRef.current.text, lastSpokenRef.current.at)) {
         return;
@@ -346,26 +433,44 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     const rec = new SpeechCtor();
-    rec.lang = 'en-US';
+     // DANER responses and recognition are English-only. This avoids the
+     // browser/device locale silently switching the assistant to Telugu.
+     rec.lang = 'en-IN';
     rec.continuous = true;
     rec.interimResults = true;
-    consumedResultCountRef.current = 0;
-    lastResultsLenRef.current = 0;
+       consumedResultCountRef.current = 0;
+       lastResultsLenRef.current = 0;
+       speechResultOffsetRef.current = 0;
+    recGotResultRef.current = false;
 
     rec.onresult = (ev) => {
       recFailCountRef.current = 0;
+      noResultEndCountRef.current = 0;
+      recGotResultRef.current = true;
       const total = ev.results?.length ?? 0;
       lastResultsLenRef.current = total;
-      const startIdx = Math.min(consumedResultCountRef.current, total);
-      const parts: string[] = [];
-      let allFinal = true;
-      for (let i = startIdx; i < total; i++) {
-        const res = ev.results[i];
-        const seg = res?.[0]?.transcript?.trim();
-        if (seg) parts.push(seg);
-        if (!res?.isFinal) allFinal = false;
-      }
-      const combined = parts.join(' ').replace(/\s+/g, ' ').trim();
+      if (total < speechResultOffsetRef.current) speechResultOffsetRef.current = 0;
+      const startIdx = Math.min(speechResultOffsetRef.current, total);
+       // The browser keeps a mutable result list. Rebuilding final and
+       // interim text avoids losing the first half of a command when Chrome
+       // revises interim results or restarts recognition.
+       const finalParts: string[] = [];
+       const interimParts: string[] = [];
+       let allFinal = true;
+        for (let i = startIdx; i < total; i++) {
+         const res = ev.results[i];
+         const seg = res?.[0]?.transcript?.trim();
+         if (seg) {
+           if (res?.isFinal) finalParts.push(seg);
+           else interimParts.push(seg);
+         }
+         if (!res?.isFinal) allFinal = false;
+       }
+       finalSpeechRef.current = finalParts.join(' ').replace(/\s+/g, ' ').trim();
+       interimSpeechRef.current = interimParts.join(' ').replace(/\s+/g, ' ').trim();
+       const combined = `${finalSpeechRef.current} ${interimSpeechRef.current}`
+         .replace(/\s+/g, ' ')
+         .trim();
       if (!combined) return;
       if (isSpeakingRef.current || isEchoTranscript(combined, lastSpokenRef.current.text, lastSpokenRef.current.at)) {
         if (allFinal) {
@@ -382,7 +487,7 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       // Hold slightly longer if the sentence ends mid-clause on a connector/verb
       const incompleteEnding = /\b(?:and|then|to|for|on|in|with|about|play|open|search|find|send|create|write|from|at|the|a|an|my)$/i.test(combined);
-      const waitMs = incompleteEnding ? 1650 : 1200;
+       const waitMs = incompleteEnding ? 1900 : 1450;
       speechFlushTimerRef.current = window.setTimeout(flushPendingSpeech, waitMs);
     };
     rec.onerror = (ev) => {
@@ -430,6 +535,33 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lastResultsLenRef.current = 0;
       recognitionRef.current = null;
       setIsListening(false);
+
+      const quickEmptyExit = !recGotResultRef.current && Date.now() - recStartedAtRef.current < 1500;
+      if (quickEmptyExit) {
+        noResultEndCountRef.current += 1;
+      } else {
+        noResultEndCountRef.current = 0;
+      }
+
+      if (
+        noResultEndCountRef.current >= 2 &&
+        activeRef.current &&
+        micOnRef.current &&
+        !useNativeFallbackRef.current
+      ) {
+        useNativeFallbackRef.current = true;
+        void omnitrixApi
+          .startDanerBgVoice(lastSpokenRef.current.text)
+          .then((r) => {
+            if (r.running) {
+              setBgVoiceActive(true);
+              if (runningCountRef.current === 0) setAutomationState('LISTENING');
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
       if (
         activeRef.current &&
         micOnRef.current &&
@@ -438,7 +570,7 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         typeof document !== 'undefined' &&
         document.visibilityState === 'visible'
       ) {
-        window.setTimeout(() => startListeningRef.current(), 220);
+        window.setTimeout(() => startListeningRef.current(), 250);
       } else if (runningCountRef.current === 0 && !useNativeFallbackRef.current) {
         setAutomationState((s) => (s === 'LISTENING' ? 'STANDBY' : s));
       }
@@ -450,46 +582,96 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setIsListening(true);
       if (runningCountRef.current === 0) setAutomationState('LISTENING');
       rec.start();
+      // Delay Web Audio analyzer capture slightly so it does not contend with initial SpeechRecognition mic lock
+      window.setTimeout(() => {
+        if (activeRef.current && micOnRef.current && !isSpeakingRef.current) {
+          void audioAnalyzerRef.current.startMic();
+        }
+      }, 280);
     } catch {
       recognitionRef.current = null;
       setIsListening(false);
     }
   }, [clearPendingSpeech, pushToast]);
 
-  const speakReply = useCallback((text: string) => {
-    if (!activeRef.current || !micOnRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const stopSpeaking = useCallback(() => {
+    pendingGreetingRef.current = false;
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // ignore
+    }
+    if (isSpeakingRef.current) {
+      isSpeakingRef.current = false;
+      setIsSpeaking(false);
+      lastSpokenRef.current.at = Date.now();
+      if (activeRef.current && micOnRef.current && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        window.setTimeout(() => startListeningRef.current(), 350);
+      } else if (runningCountRef.current === 0) {
+        setAutomationState(activeRef.current ? 'STANDBY' : 'DEACTIVATED');
+      }
+    }
+  }, []);
+
+  const speakReply = useCallback((text: string, opts?: { isGreeting?: boolean }) => {
+    if (!activeRef.current || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const clean = formatForSpeech(text);
     if (!clean) return;
+
+    const voices = window.speechSynthesis.getVoices();
+    const maleVoice = selectStrictMaleVoice(voices, selectedVoiceUriRef.current);
+    // Speaking the complete response is more important than requiring one
+    // specific installed voice. Prefer a verified male voice, then use the
+    // browser's English voice rather than silently dropping the reply.
+    const englishVoice = maleVoice ?? voices.find((voice) => /^en([-_]|$)/i.test(voice.lang));
+    if (!englishVoice) {
+      if (activeRef.current && micOnRef.current && document.visibilityState === 'visible') {
+        window.setTimeout(() => startListeningRef.current(), 250);
+      }
+      return;
+    }
+
     try {
       window.speechSynthesis.cancel();
       stopBrowserMic();
       isSpeakingRef.current = true;
-      lastSpokenRef.current = { text: clean, at: Date.now() };
-      const utter = new SpeechSynthesisUtterance(clean);
-      utteranceRef.current = utter;
-      const voice = pickBestVoice(window.speechSynthesis.getVoices(), selectedVoiceUriRef.current);
-      if (voice) utter.voice = voice;
-      utter.lang = voice?.lang || 'en-US';
-      utter.rate = 1.06;
-      utter.pitch = 0.98;
-      let done = false;
-      const maxWaitMs = Math.min(12000, Math.max(3000, clean.length * 80));
+      setIsSpeaking(true);
+      setAutomationState('SPEAKING');
+       lastSpokenRef.current = { text: clean, at: Date.now() };
+       let done = false;
+       let started = false;
+       const chunks = splitSpeechIntoChunks(clean);
+       let chunkIndex = 0;
+       // Do not cut off normal long answers. The old 12-second ceiling
+       // cancelled DANER while it was still speaking; keep a generous
+       // watchdog only for a browser TTS implementation that gets stuck.
+       const maxWaitMs = Math.min(180000, Math.max(15000, clean.length * 120));
       const deadline = Date.now() + maxWaitMs;
       const finish = () => {
         if (done) return;
         done = true;
         isSpeakingRef.current = false;
+        setIsSpeaking(false);
         lastSpokenRef.current.at = Date.now();
+        if (activeRef.current && runningCountRef.current === 0) {
+          setAutomationState(micOnRef.current ? 'LISTENING' : 'STANDBY');
+        }
         if (activeRef.current && micOnRef.current && document.visibilityState === 'visible') {
           window.setTimeout(() => startListeningRef.current(), 750);
         }
       };
-      const checkSafety = () => {
-        if (done) return;
-        if (Date.now() < deadline && window.speechSynthesis.speaking) {
-          window.setTimeout(checkSafety, 450);
-          return;
-        }
+       const checkSafety = () => {
+         if (done) return;
+         if (
+           Date.now() < deadline &&
+           (window.speechSynthesis.speaking ||
+             window.speechSynthesis.pending ||
+             !started ||
+             chunkIndex < chunks.length)
+         ) {
+           window.setTimeout(checkSafety, 450);
+           return;
+         }
         if (window.speechSynthesis.speaking) {
           try {
             window.speechSynthesis.cancel();
@@ -499,15 +681,49 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         finish();
       };
-      utter.onend = finish;
-      utter.onerror = finish;
-      window.speechSynthesis.speak(utter);
-      window.speechSynthesis.resume?.();
-      window.setTimeout(checkSafety, Math.min(4500, Math.max(2200, clean.length * 70)));
+       const speakNextChunk = () => {
+         if (done || chunkIndex >= chunks.length) {
+           finish();
+           return;
+         }
+         const utter = new SpeechSynthesisUtterance(chunks[chunkIndex++]);
+         utteranceRef.current = utter;
+         utter.voice = englishVoice;
+         utter.lang = englishVoice.lang || DANER_VOICE_CONFIG.lang;
+         utter.rate = DANER_VOICE_CONFIG.rate;
+         utter.pitch = DANER_VOICE_CONFIG.pitch;
+         utter.onstart = () => {
+           started = true;
+           pendingGreetingRef.current = false;
+           audioAnalyzerRef.current.notifySpeechSyllable(0.8);
+         };
+         utter.onboundary = () => audioAnalyzerRef.current.notifySpeechSyllable(0.7);
+         utter.onend = speakNextChunk;
+         utter.onerror = () => {
+           // A cancelled utterance is expected on barge-in. Other engine
+           // errors are surfaced in text, and we still release the mic state.
+           if (opts?.isGreeting && !started && !pendingGreetingRef.current) {
+             pendingGreetingRef.current = true;
+             const unlockSpeak = () => {
+               if (!pendingGreetingRef.current || !activeRef.current || !micOnRef.current) return;
+               pendingGreetingRef.current = false;
+               speakReplyRef.current(clean);
+             };
+             window.addEventListener('pointerdown', unlockSpeak, { once: true });
+             window.addEventListener('keydown', unlockSpeak, { once: true });
+           }
+           finish();
+         };
+         window.speechSynthesis.speak(utter);
+       };
+       speakNextChunk();
+       window.speechSynthesis.resume?.();
+       window.setTimeout(checkSafety, Math.min(8000, Math.max(3500, clean.length * 70)));
     } catch {
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
     }
-  }, [stopBrowserMic]);
+  }, [stopBrowserMic, voiceLanguage]);
 
   useEffect(() => {
     speakReplyRef.current = speakReply;
@@ -521,42 +737,66 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!isDanerActive) {
       greetedRef.current = false;
+      pendingGreetingRef.current = false;
+      requestSeqRef.current += 1;
+      abortCtrlRef.current?.abort();
       stopBrowserMic();
+      audioAnalyzerRef.current.stopMic();
       window.speechSynthesis?.cancel();
       isSpeakingRef.current = false;
-      setAutomationState('STANDBY');
+      setIsSpeaking(false);
+      setAutomationState('DEACTIVATED');
       setBgVoiceActive(false);
       void omnitrixApi.stopDanerBgVoice().catch(() => {});
       return;
     }
 
     let cancelled = false;
+    const now = Date.now();
+    const shouldSpeakGreeting = currentPath === '/daner';
+    if (shouldSpeakGreeting && !greetedRef.current && now - lastGreetAtRef.current > 30000) {
+      greetedRef.current = true;
+      lastGreetAtRef.current = now;
+      setAutomationState('ACTIVATING');
+      setActiveReply('Hello boss, how can I help you now?');
+      if (micOnRef.current) {
+        void audioAnalyzerRef.current.startMic();
+        if (document.visibilityState === 'visible') {
+          speakReplyRef.current('Hello boss, how can I help you now?', { isGreeting: true });
+        } else {
+          void omnitrixApi.startDanerBgVoice('Hello boss, how can I help you now?').then((r) => {
+            if (!cancelled) setBgVoiceActive(Boolean(r.running));
+          }).catch(() => {});
+        }
+      } else {
+        setAutomationState('STANDBY');
+      }
+    } else if (shouldSpeakGreeting && micOnRef.current && document.visibilityState === 'visible') {
+      void audioAnalyzerRef.current.startMic();
+      startListeningRef.current();
+    }
+
     void omnitrixApi
       .ensureDanerRunning()
       .then(() => {
         if (cancelled) return;
+        setBackendConnected(true);
         void refreshGmailStatus();
-        const now = Date.now();
-        const shouldSpeakGreeting = currentPath === '/daner';
-        if (shouldSpeakGreeting && !greetedRef.current && now - lastGreetAtRef.current > 30000) {
-          greetedRef.current = true;
-          lastGreetAtRef.current = now;
-          setActiveReply('Hello boss, how can I help you now?');
-          if (micOnRef.current) {
-            if (document.visibilityState === 'visible') {
-              speakReplyRef.current('Hello boss, how can I help you now?');
-            } else {
-              void omnitrixApi.startDanerBgVoice('Hello boss, how can I help you now?').then((r) => {
-                if (!cancelled) setBgVoiceActive(Boolean(r.running));
-              }).catch(() => {});
-            }
-          }
-        } else if (shouldSpeakGreeting && micOnRef.current && document.visibilityState === 'visible') {
-          startListeningRef.current();
+        if (useNativeFallbackRef.current && activeRef.current && micOnRef.current) {
+          void omnitrixApi
+            .startDanerBgVoice(lastSpokenRef.current.text)
+            .then((r) => {
+              if (!cancelled && r.running) {
+                setBgVoiceActive(true);
+                if (runningCountRef.current === 0) setAutomationState('LISTENING');
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {
         if (!cancelled) {
+          setBackendConnected(false);
           pushToast('Starting DANER backend... Check daner/.env if it stays offline.', 'amber');
         }
       });
@@ -578,11 +818,13 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const syncBgEvents = async () => {
       try {
         const res = await omnitrixApi.getDanerBgVoiceStatus(lastBgSeqRef.current);
+        setLiveTranscript(res.current_command || '');
         if (res.events?.length) {
           lastBgSeqRef.current = res.events[res.events.length - 1].seq;
           const latest = res.events[res.events.length - 1];
           lastSpokenRef.current = { text: formatForSpeech(latest.reply), at: Date.now() };
           setActiveReply(latest.reply);
+          setLiveTranscript('');
           setCommandHistory((prev) => [
             ...res.events
               .slice()
@@ -637,21 +879,25 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (initTimer !== null) window.clearTimeout(initTimer);
       if (bgPollTimer !== null) window.clearInterval(bgPollTimer);
     };
-  }, [bgVoiceActive, isDanerActive, micOn, stopBrowserMic]);
+  }, [bgVoiceActive, isDanerActive, micOn, stopBrowserMic, voiceLanguage]);
 
   const toggleMicrophone = useCallback(() => {
+    if (!activeRef.current) return;
     if (micOn) {
       setMicOn(false);
       micOnRef.current = false;
       window.speechSynthesis?.cancel();
       isSpeakingRef.current = false;
+      setIsSpeaking(false);
       stopBrowserMic();
+      audioAnalyzerRef.current.stopMic();
       setBgVoiceActive(false);
       void omnitrixApi.stopDanerBgVoice().catch(() => {});
       if (runningCountRef.current === 0) setAutomationState('STANDBY');
       return;
     }
     recFailCountRef.current = 0;
+    noResultEndCountRef.current = 0;
     useNativeFallbackRef.current = false;
     setMicOn(true);
     micOnRef.current = true;
@@ -661,6 +907,59 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       startListeningRef.current();
     }
   }, [micOn, stopBrowserMic]);
+
+  const activateDaner = useCallback(async () => {
+    if (activatingLockRef.current) return;
+    activatingLockRef.current = true;
+    setManualOffline(false);
+    autoActivatedRef.current = true;
+    greetedRef.current = false;
+    setAutomationState('ACTIVATING');
+    setErrorMessage(null);
+    try {
+      await activateBuiltin('daner');
+      await omnitrixApi.ensureDanerRunning();
+      setBackendConnected(true);
+      await refreshGmailStatus();
+    } catch (err: unknown) {
+      setBackendConnected(false);
+      const msg = err instanceof Error ? err.message : 'Unable to activate DANER.';
+      setErrorMessage(msg);
+      setAutomationState('ERROR');
+    } finally {
+      activatingLockRef.current = false;
+    }
+  }, [activateBuiltin, refreshGmailStatus]);
+
+  const deactivateDaner = useCallback(async () => {
+    requestSeqRef.current += 1;
+    abortCtrlRef.current?.abort();
+    abortCtrlRef.current = null;
+    if (activeTaskId) {
+      void omnitrixApi.cancelDanerTask(activeTaskId).catch(() => {});
+    }
+    setManualOffline(true);
+    autoActivatedRef.current = false;
+    greetedRef.current = false;
+    pendingGreetingRef.current = false;
+    runningCountRef.current = 0;
+    setRunningCount(0);
+    window.speechSynthesis?.cancel();
+    isSpeakingRef.current = false;
+    setIsSpeaking(false);
+    stopBrowserMic();
+    audioAnalyzerRef.current.stopMic();
+    setBgVoiceActive(false);
+    setAutomationState('DEACTIVATED');
+    void omnitrixApi.stopDanerBgVoice().catch(() => {});
+    if (danerAgent && danerAgent.status === 'ACTIVE') {
+      try {
+        await setStatus(danerAgent, false);
+      } catch {
+        // local deactivated state still holds
+      }
+    }
+  }, [activeTaskId, danerAgent, setStatus, stopBrowserMic]);
 
   const connectGmailAppPassword = useCallback(async (address: string, appPassword: string) => {
     const res = await omnitrixApi.configureDanerGmail(address, appPassword, gmailUserId);
@@ -680,11 +979,12 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     speakReplyRef.current('Your Gmail is connected via Google OAuth, boss. Ready to check your inbox?');
   }, [gmailUserId, pushToast, refreshGmailStatus]);
 
-  const executeTask = useCallback(async (taskId: string, cmd: string, initialSteps: TaskStep[]) => {
+  const executeTask = useCallback(async (taskId: string, cmd: string, initialSteps: TaskStep[], reqSeq: number, signal?: AbortSignal) => {
     const runningSteps = initialSteps.map((s) => ({ ...s, status: 'Running' as const }));
     setSteps(runningSteps);
     runningCountRef.current += 1;
     setRunningCount(runningCountRef.current);
+    setExecutionStageLabel(inferExecutionStage(cmd));
     setAutomationState('EXECUTING');
     updateTask(taskId, { status: 'Active', steps: runningSteps });
 
@@ -694,15 +994,25 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         command: cmd,
         task_id: taskId,
         execution_mode: executionMode,
+        signal,
       });
+      if (reqSeq !== requestSeqRef.current || !activeRef.current) return;
+
       const outputText = res.result || 'Command completed.';
+      const toolsUsed = Array.isArray(res.tool_calls)
+        ? res.tool_calls.map((t: { name?: string }) => String(t?.name || '')).filter(Boolean)
+        : [];
       recordMeasuredUsage(Math.ceil((cmd.length + outputText.length) / 4), Date.now() - started);
 
       const verifiedSteps = runningSteps.map((s) => ({ ...s, status: 'Verified' as const, output: outputText }));
       setSteps(verifiedSteps);
       setActiveReply(outputText);
       setCommandHistory((prev) =>
-        prev.map((item) => (item.id === taskId ? { ...item, reply: outputText, state: 'COMPLETED' } : item))
+        prev.map((item) =>
+          item.id === taskId
+            ? { ...item, reply: outputText, state: 'COMPLETED', toolsUsed, summary: outputText }
+            : item
+        )
       );
       updateTask(taskId, {
         status: 'Completed',
@@ -714,9 +1024,13 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       soundEngine.playSelect();
       speakReplyRef.current(outputText);
     } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError' || reqSeq !== requestSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Execution error';
       const failedSteps = runningSteps.map((s) => ({ ...s, status: 'Failed' as const, error: msg }));
       setSteps(failedSteps);
+      setCommandHistory((prev) =>
+        prev.map((item) => (item.id === taskId ? { ...item, state: 'ERROR', error: msg } : item))
+      );
       updateTask(taskId, { status: 'Failed', steps: failedSteps, errorMessage: msg });
       setErrorMessage(msg);
       setAutomationState('ERROR');
@@ -724,19 +1038,46 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } finally {
       runningCountRef.current = Math.max(0, runningCountRef.current - 1);
       setRunningCount(runningCountRef.current);
-      if (runningCountRef.current === 0) {
-        setAutomationState((cur) => (cur === 'ERROR' || cur === 'AWAITING_APPROVAL' ? cur : 'COMPLETED'));
+      if (runningCountRef.current === 0 && activeRef.current) {
+        setAutomationState((cur) => (cur === 'ERROR' || cur === 'AWAITING_APPROVAL' || cur === 'SPEAKING' || cur === 'DEACTIVATED' ? cur : 'COMPLETED'));
       }
     }
   }, [executionMode, recordMeasuredUsage, updateTask]);
 
   const submitCommand = useCallback(async (rawCmd: string) => {
     const cmd = rawCmd.trim();
-    if (!cmd) return;
+    if (!cmd || !activeRef.current) return;
+
+    // Deduplicate identical rapid-fire submissions (e.g. accidental double trigger)
+    const now = Date.now();
+    if (lastSubmittedRef.current.cmd.toLowerCase() === cmd.toLowerCase() && now - lastSubmittedRef.current.at < 1200) {
+      return;
+    }
+    lastSubmittedRef.current = { cmd, at: now };
+
+    // Barge-in: stop current DANER speech if user issues a new command
+    stopSpeaking();
+
+    const reqSeq = ++requestSeqRef.current;
+    abortCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
 
     setCommandInput('');
     setErrorMessage(null);
-    setAutomationState('PLANNING');
+    setAutomationState('UNDERSTANDING');
+
+    const pendingId = `pending-${reqSeq}`;
+    setCommandHistory((prev) => [
+      {
+        id: pendingId,
+        command: cmd,
+        reply: 'Understanding request...',
+        timestamp: new Date().toLocaleTimeString(),
+        state: 'UNDERSTANDING',
+      },
+      ...prev,
+    ]);
 
     const started = Date.now();
     try {
@@ -746,7 +1087,9 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deviceName: selectedDevice?.name ?? 'Cloud Core',
         capabilities: selectedDevice?.capabilities ?? ['cloud-reasoning'],
         contextLabel: 'General Command',
+        signal: ctrl.signal,
       });
+      if (reqSeq !== requestSeqRef.current || !activeRef.current) return;
 
       recordMeasuredUsage(Math.ceil(cmd.length / 3) + 120, Date.now() - started);
 
@@ -797,16 +1140,21 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setSelectedTools(plan.selectedTools ?? []);
       setApprovalPayload(approvalInfo);
       setActiveReply(plan.assistantSummary);
-      setCommandHistory((prev) => [
-        {
-          id: taskId,
-          command: cmd,
-          reply: plan.assistantSummary,
-          timestamp: new Date().toLocaleTimeString(),
-          state: plan.requiresApproval ? 'AWAITING_APPROVAL' : 'EXECUTING',
-        },
-        ...prev,
-      ]);
+      setCommandHistory((prev) =>
+        prev.map((item) =>
+          item.id === pendingId
+            ? {
+                id: taskId,
+                command: cmd,
+                reply: plan.assistantSummary,
+                timestamp: new Date().toLocaleTimeString(),
+                state: plan.requiresApproval ? 'AWAITING_APPROVAL' : 'EXECUTING',
+                toolsUsed: plan.selectedTools ?? [],
+                summary: plan.assistantSummary,
+              }
+            : item
+        )
+      );
 
       logAudit({ category: 'Task', summary: `DANER planned operation: "${cmd}"`, status: 'Pending' });
 
@@ -815,15 +1163,24 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setApprovalModalOpen(true);
         speakReplyRef.current('This action requires your approval before proceeding.');
       } else {
-        void executeTask(taskId, cmd, builtSteps);
+        void executeTask(taskId, cmd, builtSteps, reqSeq, ctrl.signal);
       }
     } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError' || reqSeq !== requestSeqRef.current) {
+        setCommandHistory((prev) => prev.filter((item) => item.id !== pendingId));
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to process DANER command.';
+      setCommandHistory((prev) =>
+        prev.map((item) =>
+          item.id === pendingId ? { ...item, state: 'ERROR', error: msg, reply: msg } : item
+        )
+      );
       setErrorMessage(msg);
       setAutomationState('ERROR');
       speakReplyRef.current(msg);
     }
-  }, [addTask, attachedFileName, executeTask, executionMode, logAudit, recordMeasuredUsage, selectedDevice]);
+  }, [addTask, attachedFileName, executeTask, executionMode, logAudit, recordMeasuredUsage, selectedDevice, stopSpeaking]);
 
   useEffect(() => {
     submitCommandRef.current = (cmd: string) => {
@@ -832,9 +1189,15 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [submitCommand]);
 
   const handleStopExecution = useCallback(() => {
+    requestSeqRef.current += 1;
+    abortCtrlRef.current?.abort();
+    abortCtrlRef.current = null;
     if (activeTaskId) {
       void omnitrixApi.cancelDanerTask(activeTaskId).catch(() => {});
       updateTask(activeTaskId, { status: 'Cancelled' });
+      setCommandHistory((prev) =>
+        prev.map((item) => (item.id === activeTaskId ? { ...item, state: 'CANCELLED' } : item))
+      );
       logAudit({ category: 'Task', summary: `Stopped DANER task ${activeTaskId}.`, status: 'Warning' });
     }
     runningCountRef.current = 0;
@@ -895,11 +1258,36 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAutomationState('STANDBY');
   }, [approvalPayload]);
 
+  const visualState: DanerVisualState = useMemo(() => {
+    if (!isDanerActive || automationState === 'DEACTIVATED') return 'deactivated';
+    if (automationState === 'ACTIVATING') return 'activating';
+    if (isSpeaking || automationState === 'SPEAKING') return 'speaking';
+    if (automationState === 'UNDERSTANDING' || automationState === 'PLANNING') return 'thinking';
+    if (automationState === 'EXECUTING' || automationState === 'VERIFYING') return 'executing';
+    if (automationState === 'AWAITING_APPROVAL') return 'awaiting_approval';
+    if (automationState === 'ERROR') return 'error';
+    if (automationState === 'COMPLETED') return 'completed';
+    if (isListening || bgVoiceActive || automationState === 'LISTENING') return 'listening';
+    return 'idle';
+  }, [automationState, bgVoiceActive, isDanerActive, isListening, isSpeaking]);
+
+  const activeVoiceLabel = useMemo(() => {
+    const selected = availableVoices.find((v) => v.voiceURI === selectedVoiceUri) ?? availableVoices[0];
+    return selected
+      ? selected.name.replace('Microsoft ', '').replace(' Online (Natural)', ' · Male')
+      : 'Verified Male Profile (Text Fallback if unavailable)';
+  }, [availableVoices, selectedVoiceUri]);
+
   return (
     <DanerContext.Provider
       value={{
         isDanerActive,
         automationState,
+        visualState,
+        executionStageLabel,
+        backendConnected,
+        isSpeaking,
+        audioMetricsRef,
         runningCount,
         selectedDeviceId,
         setSelectedDeviceId,
@@ -907,14 +1295,20 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setCommandInput,
         attachedFileName,
         setAttachedFileName,
-        micOn,
-        isListening,
-        bgVoiceActive,
-        liveTranscript,
-        toggleMicrophone,
+         micOn,
+         isListening,
+         bgVoiceActive,
+         liveTranscript,
+         voiceLanguage,
+         setVoiceLanguage,
+         toggleMicrophone,
+        activateDaner,
+        deactivateDaner,
+        stopSpeaking,
         availableVoices,
         selectedVoiceUri,
         setSelectedVoiceUri,
+        activeVoiceLabel,
         commandHistory,
         activeReply,
         errorMessage,
@@ -948,12 +1342,9 @@ export const DanerProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             <button
               type="button"
               onClick={() => {
-                if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-                  window.history.pushState({}, '', '/daner');
-                  window.dispatchEvent(new Event('popstate'));
+                navigate('/daner');
+                if (typeof window !== 'undefined') {
                   window.dispatchEvent(new CustomEvent('omnitrix-navigate'));
-                } else {
-                  navigate('/daner');
                 }
               }}
               className="flex items-center gap-1.5 font-display text-[11px] font-semibold tracking-wider text-[#B6FF12] cursor-pointer hover:underline"

@@ -56,7 +56,7 @@ class GeminiProvider:
         if client is None:
             raise ProviderError("Gemini not configured. Set GEMINI_API_KEY.")
         candidates = [model or GEMINI_MODEL]
-        for fb in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"):
+        for fb in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"):
             if fb not in candidates:
                 candidates.append(fb)
         last_err: Exception | None = None
@@ -68,7 +68,7 @@ class GeminiProvider:
             except Exception as e:
                 last_err = e
                 msg = str(e)
-                if "503" in msg or "UNAVAILABLE" in msg or "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                if any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND")):
                     await asyncio.sleep(0.4 * (attempt + 1))
                     continue
                 raise

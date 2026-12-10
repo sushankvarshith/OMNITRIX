@@ -14,6 +14,13 @@ function extractApiError(data: unknown, fallback: string): string {
   if (!data || typeof data !== 'object') return fallback;
   const obj = data as Record<string, unknown>;
   if (typeof obj.detail === 'string' && obj.detail.trim()) return obj.detail;
+  if (Array.isArray(obj.detail) && obj.detail.length > 0) {
+    const first = obj.detail[0] as Record<string, unknown> | undefined;
+    if (first && typeof first.msg === 'string') {
+      const loc = Array.isArray(first.loc) ? first.loc.join('.') : '';
+      return loc ? `${loc}: ${first.msg}` : first.msg;
+    }
+  }
   if (typeof obj.error === 'string' && obj.error.trim()) return obj.error;
   if (obj.error && typeof obj.error === 'object') {
     const nested = obj.error as Record<string, unknown>;
@@ -153,16 +160,18 @@ export const omnitrixApi = {
     deviceName: string;
     capabilities: string[];
     contextLabel: string;
+    signal?: AbortSignal;
   }): Promise<DanerPlanResponse> {
     const res = await fetch(apiUrl('/api/daner/plan'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: params.signal,
       body: JSON.stringify({
         command: params.command,
-        executionMode: params.executionMode === 'local' ? 'runtime' : params.executionMode,
-        deviceName: params.deviceName,
+        execution_mode: params.executionMode === 'local' ? 'runtime' : params.executionMode,
+        device_name: params.deviceName,
         capabilities: params.capabilities,
-        contextLabel: params.contextLabel,
+        context_label: params.contextLabel,
       }),
     });
     const data = await res.json();
@@ -174,11 +183,17 @@ export const omnitrixApi = {
     command: string;
     task_id?: string;
     execution_mode?: ExecutionMode;
+    signal?: AbortSignal;
   }): Promise<{ task_id: string; status: string; result?: string; tool_calls?: any[] }> {
     const res = await fetch(apiUrl('/api/daner/execute'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      signal: params.signal,
+      body: JSON.stringify({
+        command: params.command,
+        task_id: params.task_id,
+        execution_mode: params.execution_mode,
+      }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(extractApiError(data, 'DANER execution failed.'));
@@ -220,23 +235,29 @@ export const omnitrixApi = {
     return data.tools || [];
   },
 
-  async startDanerBgVoice(lastSpoken = ''): Promise<{ running: boolean }> {
+  async startDanerBgVoice(lastSpoken = ''): Promise<{ running: boolean; error?: string }> {
     const res = await fetch(apiUrl('/api/daner/voice/start'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ last_spoken: lastSpoken }),
     });
-    return res.json();
+    const data = await res.json();
+    if (!res.ok) throw new Error(extractApiError(data, 'DANER background microphone failed to start.'));
+    return data;
   },
 
   async stopDanerBgVoice(): Promise<{ running: boolean }> {
     const res = await fetch(apiUrl('/api/daner/voice/stop'), { method: 'POST' });
-    return res.json();
+    const data = await res.json();
+    if (!res.ok) throw new Error(extractApiError(data, 'DANER background microphone failed to stop.'));
+    return data;
   },
 
-  async getDanerBgVoiceStatus(afterSeq = 0): Promise<{ running: boolean; events: { seq: number; command: string; reply: string; timestamp: string }[] }> {
+  async getDanerBgVoiceStatus(afterSeq = 0): Promise<{ running: boolean; phase: string; current_command: string; events: { seq: number; command: string; reply: string; timestamp: string }[] }> {
     const res = await fetch(apiUrl(`/api/daner/voice/status?after_seq=${afterSeq}`));
-    return res.json();
+    const data = await res.json();
+    if (!res.ok) throw new Error(extractApiError(data, 'DANER background microphone status is unavailable.'));
+    return data;
   },
 
   async getDanerGmailStatus(userId = 'default'): Promise<{ connected: boolean; mode: string; address: string; oauth_client_available: boolean }> {
@@ -278,15 +299,35 @@ export const omnitrixApi = {
     return data as { output: string };
   },
 
-  async generateAgent(prompt: string): Promise<GeneratedAgentConfig> {
-    const res = await fetch(apiUrl('/api/studio/generate'), {
+  async generateAgent(params: {
+    prompt: string;
+    references?: { name: string; content: string }[];
+    referenceUrls?: string[];
+  }): Promise<GeneratedAgentConfig> {
+    const res = await fetch(apiUrl('/api/v1/agents/generate'), {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify(params),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error((data as { error?: string }).error || 'Agent generation failed.');
-    return data as GeneratedAgentConfig;
+    if (!res.ok) throw new Error(extractApiError(data, 'Agent generation failed.'));
+    const config = data as { name: string; description: string; instructions: string; mode: string; tools: string[]; maxSteps: number; timeout: number };
+    return {
+      name: config.name,
+      description: config.description,
+      symbol: 'dna-core',
+      systemInstructions: config.instructions,
+      model: 'gemini-4-hydrogen',
+      executionMode: config.mode === 'local' ? 'local' : 'cloud',
+      memoryPolicy: 'session',
+      maxSteps: config.maxSteps,
+      timeoutSec: config.timeout,
+      enabledTools: config.tools,
+      permissions: config.tools.filter((tool) => tool.startsWith('files.')).map((tool) => `tool.${tool}`),
+      supportedPlatforms: config.mode === 'local' ? ['Windows Runtime', 'macOS Runtime', 'Linux Runtime'] : ['Web Cloud'],
+      validationNotes: [],
+    };
   },
 
   async testAgent(params: {
@@ -296,13 +337,14 @@ export const omnitrixApi = {
     tools: string[];
     testInput: string;
   }): Promise<{ output: string; latencyMs: number; model: string }> {
-    const res = await fetch(apiUrl('/api/studio/test'), {
+    const res = await fetch(apiUrl('/api/v1/agents/studio/test'), {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error((data as { error?: string }).error || 'Agent test failed.');
+    if (!res.ok) throw new Error(extractApiError(data, 'Agent test failed.'));
     return data as { output: string; latencyMs: number; model: string };
   },
 
@@ -337,5 +379,12 @@ export const omnitrixApi = {
     const data = await res.json();
     if (!res.ok) throw new Error((data as { error?: string }).error || 'Specialized agent call failed.');
     return data as T;
+  },
+
+  async ensureCodePartnerRunning(): Promise<{ status: string }> {
+    const res = await fetch(apiUrl('/api/codepartner/ensure-running'), { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(extractApiError(data, 'Failed to start CODEPARTNER backend.'));
+    return data as { status: string };
   },
 };

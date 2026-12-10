@@ -58,6 +58,7 @@ export const CommandCenterPage: React.FC<{ reducedMotion?: boolean }> = ({
 
   const quickActions = [
     { label: 'Launch DANER', route: '/daner' as const, icon: <AudioLines className="w-4 h-4" /> },
+    { label: 'Open DELEGATOR', route: '/delegator' as const, icon: <Activity className="w-4 h-4" /> },
     { label: 'Start New Chat', route: '/chat' as const, icon: <MessageSquare className="w-4 h-4" /> },
     { label: 'Create an Agent', route: '/studio' as const, icon: <Sparkles className="w-4 h-4" /> },
     { label: 'Explore Catalogue', route: '/explore' as const, icon: <Compass className="w-4 h-4" /> },

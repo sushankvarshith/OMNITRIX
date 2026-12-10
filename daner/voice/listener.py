@@ -20,7 +20,7 @@ logger = logging.getLogger("daner.voice.listener")
 def _clean_for_speech(text: str) -> str:
     cleaned = re.sub(r"https?://\S+", "", text or "")
     cleaned = re.sub(r"[*_`#>\[\]]", "", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()[:320]
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _word_set(text: str) -> set[str]:
@@ -52,22 +52,30 @@ def _speak_windows_sync(text: str) -> None:
         pythoncom.CoInitialize()
         try:
             speaker = win32com.client.Dispatch("SAPI.SpVoice")
-            speaker.Rate = 1
+            # Enforce a consistent male Windows SAPI voice (never silently fall back to female Zira)
+            for v in speaker.GetVoices():
+                desc = str(v.GetDescription()).lower()
+                if any(m in desc for m in ("david", "mark", "george", "guy", "ryan", "male")) and "zira" not in desc and "hazel" not in desc:
+                    speaker.Voice = v
+                    break
+            speaker.Rate = 0
             speaker.Speak(clean)
             return
         finally:
             pythoncom.CoUninitialize()
     except Exception:
         pass
-    safe = clean.replace("'", " ")
+    safe = clean.replace("'", "''")
     ps = (
         "Add-Type -AssemblyName System.Speech;"
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-        "$s.Rate = 1;"
+        "$m = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Gender -eq 'Male' } | Select-Object -First 1;"
+        "if ($m) { $s.SelectVoice($m.VoiceInfo.Name) };"
+        "$s.Rate = 0;"
         f"$s.Speak('{safe}');"
     )
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=20)
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=120)
     except Exception as e:
         logger.debug("Windows TTS failed: %s", e)
 
@@ -82,6 +90,8 @@ class BackgroundVoiceListener:
         self._last_spoken_text = ""
         self._last_spoken_at = 0.0
         self._events: list[dict] = []
+        self._current_command = ""
+        self._phase = "idle"
         self._lock = threading.Lock()
 
     @property
@@ -92,9 +102,18 @@ class BackgroundVoiceListener:
         with self._lock:
             return [e for e in self._events if e["seq"] > after_id]
 
+    def get_status(self) -> dict:
+        with self._lock:
+            return {
+                "running": self._running,
+                "phase": self._phase,
+                "current_command": self._current_command,
+            }
+
     def note_spoken(self, text: str) -> None:
-        self._last_spoken_text = text
-        self._last_spoken_at = time.time()
+        with self._lock:
+            self._last_spoken_text = text
+            self._last_spoken_at = time.time()
 
     def start(self, loop: asyncio.AbstractEventLoop, handler: Callable[[str], Awaitable[str]]) -> dict:
         if self._running:
@@ -119,6 +138,9 @@ class BackgroundVoiceListener:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
         self._thread = None
+        with self._lock:
+            self._phase = "idle"
+            self._current_command = ""
         logger.info("Background voice listener stopped.")
         return {"running": False}
 
@@ -152,8 +174,13 @@ class BackgroundVoiceListener:
                         return
                     chunk, _ = stream.read(block_samples)
                     noise_samples.append(float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))))
+                # Restore DANER's previous microphone trigger behavior. The
+                # experimental ambient-noise gate was too aggressive for
+                # quieter voices and could prevent commands from starting.
                 noise_floor = min(650.0, max(160.0, float(np.mean(noise_samples)) * 2.1))
                 prev_chunk = None
+                with self._lock:
+                    self._phase = "listening"
 
                 while self._running:
                     if self._is_speaking or (time.time() - self._last_spoken_at) < 0.7:
@@ -167,7 +194,10 @@ class BackgroundVoiceListener:
                         prev_chunk = chunk.copy()
                         continue
 
-                    # Speech detected: keep 100ms pre-roll + capture until ~1.3s trailing silence (max 12s)
+                    with self._lock:
+                        self._phase = "capturing"
+                    # Restore the previous capture length and silence rule;
+                    # do not add ambient-audio rejection heuristics.
                     frames = [prev_chunk, chunk.copy()] if prev_chunk is not None else [chunk.copy()]
                     prev_chunk = None
                     silent_blocks = 0
@@ -185,26 +215,52 @@ class BackgroundVoiceListener:
                             silent_blocks = 0
 
                     if not self._running or len(frames) < 4:
+                        with self._lock:
+                            self._phase = "listening"
                         continue
 
+                    with self._lock:
+                        self._phase = "transcribing"
                     pcm_bytes = np.concatenate(frames, axis=0).tobytes()
                     audio = sr.AudioData(pcm_bytes, active_sr, 2)
                     try:
-                        transcript = recognizer.recognize_google(audio, language="en-US").strip()
+                        # Keep the fallback path English-only too; do not
+                        # silently change recognition language when English
+                        # decoding fails.
+                        transcript = recognizer.recognize_google(audio, language="en-IN").strip()
                     except sr.UnknownValueError:
+                        logger.info("Background voice was not clear enough to transcribe; listening again.")
+                        with self._lock:
+                            self._current_command = ""
+                            self._phase = "listening"
                         continue
                     except Exception as e:
-                        logger.debug("Background STT error: %s", e)
+                        logger.warning("Background English speech recognition failed: %s", e)
+                        with self._lock:
+                            self._current_command = ""
+                            self._phase = "listening"
                         continue
+                    with self._lock:
+                        self._current_command = transcript
 
                     if not transcript or _is_echo(transcript, self._last_spoken_text, self._last_spoken_at):
+                        with self._lock:
+                            self._current_command = ""
+                            self._phase = "listening"
                         continue
 
                     logger.info("Background voice captured: %s", transcript)
+                    with self._lock:
+                        self._phase = "executing"
                     if self._loop and self._handler:
                         try:
                             fut = asyncio.run_coroutine_threadsafe(self._handler(transcript), self._loop)
-                            reply = fut.result(timeout=45)
+                            # Keep the background listener waiting for the
+                            # same bounded execution window as the HTTP proxy.
+                            # Timing out at 45s returned an error while the
+                            # scheduled command could still complete later,
+                            # making users repeat commands and risk duplicates.
+                            reply = fut.result(timeout=180)
                         except Exception as e:
                             reply = f"Error executing command: {e}"
 
@@ -218,6 +274,8 @@ class BackgroundVoiceListener:
                             })
                             if len(self._events) > 25:
                                 self._events = self._events[-25:]
+                            self._current_command = ""
+                            self._phase = "speaking" if reply else "listening"
 
                         if self._running and reply:
                             self._is_speaking = True
@@ -226,9 +284,14 @@ class BackgroundVoiceListener:
                                 self.note_spoken(reply)
                             finally:
                                 self._is_speaking = False
+                                with self._lock:
+                                    self._phase = "listening"
         except Exception as e:
             logger.error("Background voice stream stopped: %s", e)
             self._running = False
+            with self._lock:
+                self._phase = "error"
+                self._current_command = ""
 
 
 bg_voice_listener = BackgroundVoiceListener()

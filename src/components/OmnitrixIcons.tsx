@@ -263,6 +263,14 @@ export const CallReceiverIcon: React.FC<IconProps> = ({ className = 'w-6 h-6' })
   </svg>
 );
 
+export const CodePartnerDialIcon: React.FC<IconProps> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <path d="M8.5 7.5L4 12L8.5 16.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M15.5 7.5L20 12L15.5 16.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M13.5 5.5L10.5 18.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+  </svg>
+);
+
 export const MyAgentsVaultIcon: React.FC<IconProps> = ({ className = 'w-6 h-6' }) => (
   <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
     <rect
@@ -288,6 +296,8 @@ export const DialOptionIcon: React.FC<{ id: OmnitrixDialId; className?: string }
   className = 'w-6 h-6',
 }) => {
   switch (id) {
+    case 'delegator':
+      return <DelegatorNetworkIcon className={className} />;
     case 'daner':
       return <DanerCoreIcon className={className} />;
     case 'deep-research':
@@ -298,10 +308,23 @@ export const DialOptionIcon: React.FC<{ id: OmnitrixDialId; className?: string }
       return <ScanReticleIcon className={className} />;
     case 'call-receiver':
       return <CallReceiverIcon className={className} />;
+    case 'codepartner':
+      return <CodePartnerDialIcon className={className} />;
     case 'my-agents':
       return <MyAgentsVaultIcon className={className} />;
   }
 };
+
+const DelegatorNetworkIcon: React.FC<IconProps> = ({ className = 'w-6 h-6' }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <circle cx="12" cy="12" r="3" fill="currentColor" fillOpacity=".25" stroke="currentColor" strokeWidth="1.8" />
+    <circle cx="5" cy="6" r="2" fill="currentColor" fillOpacity=".2" stroke="currentColor" strokeWidth="1.5" />
+    <circle cx="19" cy="6" r="2" fill="currentColor" fillOpacity=".2" stroke="currentColor" strokeWidth="1.5" />
+    <circle cx="5" cy="18" r="2" fill="currentColor" fillOpacity=".2" stroke="currentColor" strokeWidth="1.5" />
+    <circle cx="19" cy="18" r="2" fill="currentColor" fillOpacity=".2" stroke="currentColor" strokeWidth="1.5" />
+    <path d="M7 7.5L10 10M17 7.5L14 10M7 16.5L10 14M17 16.5L14 14" stroke="currentColor" strokeWidth="1.5" />
+  </svg>
+);
 
 export const OptionIcon: React.FC<{ id: OmnitrixSectionId; className?: string }> = ({
   id,

@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 const LiveWorkspace = React.lazy(() => import('./pages/LiveWorkspace').then(module => ({ default: module.LiveWorkspace })));
 import { request } from './services/liveApi';
 import { omnitrixApi } from './services/omnitrixApi';
 import { AuthGate, useAuth } from './auth/AuthGate';
 import { AgentLifecycleProvider, useAgentLifecycle } from './store/AgentLifecycle';
 import { DanerProvider } from './store/DanerContext';
+import { ScreenixIndicator } from './screenix/Indicator';
 import {
   Battery,
   BatteryCharging,
@@ -59,6 +60,7 @@ type TopNavItem =
 const TOP_NAV_LINKS: TopNavItem[] = [
   { kind: 'home', label: 'Home' },
   { kind: 'os', route: '/dashboard', label: 'Command Center' },
+  { kind: 'os', route: '/delegator', label: 'DELEGATOR' },
   { kind: 'os', route: '/daner', label: 'DANER' },
   { kind: 'os', route: '/studio', label: 'Agent Studio' },
   { kind: 'os', route: '/dashboard', label: 'Dashboard' },
@@ -89,6 +91,25 @@ function OmnitrixRootShell() {
   // Mobile/Tablet drawer tab when below lg breakpoint
   const [mobilePanelTab, setMobilePanelTab] = useState<'features' | 'ai'>('ai');
   const [showProfilePopover, setShowProfilePopover] = useState(false);
+  const profilePopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showProfilePopover) return;
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !profilePopoverRef.current?.contains(event.target)) {
+        setShowProfilePopover(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowProfilePopover(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsidePointer);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsidePointer);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [showProfilePopover]);
 
   // Real connectivity & power state
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -291,10 +312,6 @@ function OmnitrixRootShell() {
                   if (item.kind === 'home') {
                     setOpenSectionId(null);
                   } else if (item.kind === 'os') {
-                    if (item.route === '/daner') {
-                      void activateBuiltin('daner').catch(() => {});
-                      void omnitrixApi.ensureDanerRunning().catch(() => {});
-                    }
                     navigate(item.route);
                   } else {
                     handleSelectFeature(item.id, true);
@@ -319,7 +336,7 @@ function OmnitrixRootShell() {
         </nav>
 
         {/* Top Right: Sound Toggle, Visual Settings, Profile Icon */}
-        <div className="relative flex items-center shrink-0">
+        <div ref={profilePopoverRef} className="relative z-[70] flex items-center shrink-0">
           <div className="omni-capsule flex items-center px-2 py-1.5 rounded-full">
             <button
               type="button"
@@ -372,6 +389,8 @@ function OmnitrixRootShell() {
               }}
               aria-label="Toggle wielder profile"
               aria-expanded={showProfilePopover}
+              aria-haspopup="dialog"
+              aria-controls="wielder-profile-popover"
               title="Wielder Profile & OS Hub"
               className={`p-2 rounded-full transition-colors cursor-pointer ${
                 showProfilePopover ? 'text-[#B7FF00]' : 'text-[#E6EFFC] hover:text-[#B7FF00]'
@@ -383,7 +402,7 @@ function OmnitrixRootShell() {
 
           {/* Wielder Profile & OS Subsystem Popover */}
           {showProfilePopover && (
-            <div className="omni-glass-panel absolute right-0 top-14 w-72 rounded-2xl p-4 z-50">
+            <div id="wielder-profile-popover" role="dialog" aria-label="Wielder profile and workspace navigation" className="omni-glass-panel absolute right-0 top-full mt-2 w-[min(18rem,calc(100vw-2rem))] rounded-2xl p-4 z-[80] max-h-[calc(100vh-6rem)] overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-white/10">
                 <div className="flex items-center gap-2.5">
                   <span className="w-9 h-9 rounded-full bg-[#09162B] border border-[#B7FF00]/70 flex items-center justify-center text-[#B7FF00]">
@@ -421,7 +440,6 @@ function OmnitrixRootShell() {
                     ['/packages', 'Packages'],
                     ['/tasks', 'Task Center'],
                     ['/integrations', 'Integrations'],
-                    ['/knowledge', 'Knowledge'],
                     ['/analytics', 'Analytics'],
                     ['/settings', 'OS Settings'],
                     ['/login', 'Auth Portal'],
@@ -464,11 +482,21 @@ function OmnitrixRootShell() {
               onActiveOptionChange={setActiveDialOptionId}
               onConfirmOption={handleConfirmDialOption}
               onPrepareOption={async (option) => {
-                if (option.id !== 'my-agents') await activateBuiltin(option.id);
+                if (option.id !== 'my-agents') {
+                  if (option.id === 'daner' && typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('daner-dial-activate'));
+                  }
+                  await activateBuiltin(option.id);
+                }
                 if (option.id === 'daner') {
                   // Start backend immediately; wait briefly so warm starts confirm cleanly without blocking cold UI
                   await Promise.race([
                     omnitrixApi.ensureDanerRunning(),
+                    new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+                  ]);
+                } else if (option.id === 'codepartner') {
+                  await Promise.race([
+                    omnitrixApi.ensureCodePartnerRunning(),
                     new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
                   ]);
                 }
@@ -490,11 +518,8 @@ function OmnitrixRootShell() {
               isThinking={isAiThinking}
               onSendMessage={handleSendAiMessage}
               onExpandConsole={() => {
-                void activateBuiltin('daner').catch(() => {});
-                void omnitrixApi.ensureDanerRunning().catch(() => {});
                 navigate('/daner');
               }}
-              onQuickNavigate={(id) => handleSelectFeature(id, true)}
               glowIntensity={settings.glowIntensity}
             />
           </div>
@@ -539,11 +564,8 @@ function OmnitrixRootShell() {
               isThinking={isAiThinking}
               onSendMessage={handleSendAiMessage}
               onExpandConsole={() => {
-                void activateBuiltin('daner').catch(() => {});
-                void omnitrixApi.ensureDanerRunning().catch(() => {});
                 navigate('/daner');
               }}
-              onQuickNavigate={(id) => handleSelectFeature(id, true)}
               glowIntensity={settings.glowIntensity}
             />
           ) : (
@@ -671,6 +693,7 @@ export default function App() {
       <OmniToastProvider>
         <DanerProvider>
           <RoutedWorkspace />
+          <ScreenixIndicator />
         </DanerProvider>
       </OmniToastProvider>
     </OmnitrixOSProvider>

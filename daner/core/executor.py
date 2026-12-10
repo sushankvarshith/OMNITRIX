@@ -12,7 +12,9 @@ from pathlib import Path
 from daner.config import DANER_HOME, MAX_TOOL_ITERATIONS, TOOL_TIMEOUT_SECONDS
 from daner.core.planner import TaskPlanner, needs_decomposition_heuristic
 from daner.core.verifier import QAVerifier
+from daner.memory.working import working_memory
 from daner.providers.base import SystemPrompt, TierSpec, Usage
+from daner.providers.router import ModelRouter
 from daner.security.approvals import confirmed_scope
 from daner.security.permissions import assess_tool_call, describe_tool_call, is_side_effect_free, record_tool_audit
 
@@ -36,6 +38,9 @@ Rules:
 3. Only use Playwright `browser.*` tools (`browser.search_web`, `browser.read_page`, `browser.extract_links`, `browser.fill_form`) when you need to silently read/scrape page content or fill web forms.
 4. After opening a site/app (like YouTube, Gmail, WhatsApp, VS Code, Swiggy), proactively ask a short, natural follow-up question about how you can help next (e.g. "Opened YouTube in Chrome, boss. What would you like me to search or play?").
 5. Chain multi-step tools cleanly until finished. Never fabricate tool success or fake Gmail access when credentials are missing.
+6. For requests to create or draft a letter for the user to review, open a visible editor and type the complete, polished content slowly. Leave it open for the user to edit and save unless the user explicitly asks DANER to save it.
+7. When the user asks to type content into the currently focused application, use `desktop.type_text`. When they ask for a new letter, use `desktop.visible_write_file` so they can watch the content being typed.
+8. Always respond in clear English only. Do not use Telugu or any other language in spoken replies, status text, summaries, errors, or follow-up questions, even when the user's voice contains another language.
 """
 
 _CORE_TOOLS = {
@@ -57,6 +62,7 @@ _DOMAIN_KEYWORDS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
     (("word", "doc", "docx", "ppt", "presentation", "slides", "excel", "spreadsheet", "expense", "pdf", "resume", "proposal"), ("office.", "files.")),
     (("remind", "alarm", "task", "calendar", "meeting", "schedule", "note", "timetable", "weather", "briefing", "deadline", "remember"), ("productivity.", "memory.", "email.read")),
     (("volume", "brightness", "battery", "cpu", "gpu", "ram", "storage", "bluetooth", "lock", "shutdown", "restart", "screenshot", "type", "click", "window", "close", "spotify", "music", "song", "pause", "next"), ("desktop.",)),
+    (("type into", "type text", "paste", "fill in", "write into", "write in"), ("desktop.type_text",)),
     (("search", "research", "paper", "read", "summarize", "fill", "form", "upload", "download", "tab", "scrape", "extract", "swiggy", "zomato", "whatsapp", "train", "bus", "flight", "hotel", "pnr", "irctc"), ("browser.", "desktop.open_in_chrome")),
 ]
 
@@ -69,6 +75,7 @@ class AgentExecutor:
         self._on_event = on_event
         self._qa_verifier = QAVerifier()
         self._qa_enabled = True
+        self._router = ModelRouter(primary_llm=llm)
 
     def _emit(self, event: str, data: dict) -> None:
         if self._on_event:
@@ -136,9 +143,79 @@ class AgentExecutor:
         if not low or needs_decomposition_heuristic(raw) is True:
             return None
 
+        # Complete common document requests without stopping at a blank editor.
+        # Missing personal details remain visible placeholders for the user to edit.
+        if any(word in low for word in ("leave letter", "leave application", "sick leave letter", "absence letter", "write a letter", "create a letter", "draft a letter", "make a letter")) and "desktop.visible_write_file" in self.tool_registry:
+            import re
+            filename_match = re.search(r"(?:as|named|called)\s+([a-z0-9 _-]+)\.(?:txt|md|rtf|docx)", low, re.I)
+            is_leave = any(word in low for word in ("leave", "absence", "sick"))
+            filename = f"{filename_match.group(1).strip()}.{filename_match.group(0).rsplit('.', 1)[-1]}" if filename_match else ("leave_letter.txt" if is_leave else "letter.txt")
+            target = str(Path.home() / "Documents" / filename)
+            use_word = filename.endswith(".docx") or any(word in low for word in ("word document", "microsoft word", "in word"))
+            recipient = (
+                "The Head of Department,\n[Department Name]\n[College / Institution Name]"
+                if "hod" in low
+                else "[Recipient Name]\n[Organization Name]"
+            )
+            content = (
+                "LEAVE APPLICATION\n\n"
+                "To,\n"
+                f"{recipient}\n\n"
+                "Subject: Request for leave\n\n"
+                "Respected Sir/Madam,\n\n"
+                "I respectfully request leave from [start date] to [end date] due to [reason]. "
+                "I will complete my pending academic responsibilities and submit any required "
+                "work before my leave begins. I will resume my duties on [return date].\n\n"
+                "I kindly request you to consider and approve my leave application.\n\n"
+                "Thank you for your consideration.\n\n"
+                "Yours faithfully,\n"
+                "[Full Name]\n"
+                "[Roll Number]\n"
+                "[Department / Year]\n"
+                "[Contact Number]"
+                if is_leave else
+                "FORMAL LETTER\n\n"
+                "To,\n"
+                f"{recipient}\n\n"
+                "Subject: [Write the subject of your request]\n\n"
+                "Respected Sir/Madam,\n\n"
+                "I am writing to respectfully bring the following matter to your attention: "
+                "[Briefly explain your request or purpose in two or three sentences]. "
+                "I kindly request your guidance and consideration regarding this matter.\n\n"
+                "I would be grateful for your response at your earliest convenience. "
+                "Please let me know if any additional information or documentation is required.\n\n"
+                "Thank you for your time and consideration.\n\n"
+                "Yours faithfully,\n"
+                "[Full Name]\n"
+                "[Roll Number]\n"
+                "[Department / Year]\n"
+                "[Contact Number]"
+            )
+            if use_word and not filename.endswith(".docx"):
+                target = str(Path(target).with_suffix(".docx"))
+            result = await self._execute_tool("desktop.visible_write_file", {"file_path": target, "content": content, "editor": "word" if use_word else "notepad", "save": False})
+            if "'success': False" in result or '"success": false' in result.lower():
+                return f"I could not visibly type the letter. The desktop tool reported: {result}", [{"name": "desktop.visible_write_file", "args": {"file_path": target}, "result": result}]
+            return "Opened a document and typed the complete letter slowly. Review the bracketed details, then save it yourself when ready.", [{"name": "desktop.visible_write_file", "args": {"file_path": target}, "result": result}]
+
         # Incomplete voice fragments ("Can you open?" / "Search") -> instant prompt
         if low in {"open", "launch", "go to", "play", "search"}:
             return f"{low.capitalize()} what, boss? Tell me the site, app, or topic.", []
+
+        # Contextual ordinal follow-up ("play the second one", "open the first result")
+        if any(w in low for w in ("open", "play", "watch", "show")) and (
+            "desktop.chrome_navigate_same_tab" in self.tool_registry or "desktop.open_in_chrome" in self.tool_registry
+        ):
+            matched_item = working_memory.resolve_ordinal_result(low)
+            if matched_item and matched_item.get("url"):
+                target_url = matched_item["url"]
+                tool_name = "desktop.chrome_navigate_same_tab" if "desktop.chrome_navigate_same_tab" in self.tool_registry else "desktop.open_in_chrome"
+                res = await self._execute_tool(tool_name, {"url": target_url})
+                label = matched_item.get("title") or target_url
+                return (
+                    f"Opening {label} in Chrome, boss.",
+                    [{"name": tool_name, "args": {"url": target_url}, "result": res}],
+                )
 
         # Time & Date
         if low in {"what time is it", "what's the time", "tell me the time", "current time", "time"}:
@@ -488,23 +565,30 @@ class AgentExecutor:
                 "print", "swiggy", "zomato", "whatsapp", "youtube", "chrome", "gmail", "github",
             )
         )
-        if not has_action_word and not tools and hasattr(self.llm, "complete"):
+        route = self._router.classify(user_input, fast_matched=False, has_tools=bool(has_action_word or tools))
+        active_llm = self._router.select_provider(route) or self.llm
+        ctx_note = working_memory.format_context_note()
+        enriched_history = list(conversation_history or [])
+        if ctx_note:
+            enriched_history.append({"role": "assistant", "content": f"[Working Context]\n{ctx_note}"})
+
+        if not has_action_word and not tools and hasattr(active_llm, "complete"):
             system, messages, spec = self._build_run_args(
-                user_input, conversation_history, tier, system_prompt_override
+                user_input, enriched_history, route.tier, system_prompt_override
             )
-            text, _ = await self.llm.complete(system=system, messages=messages, spec=spec)
+            text, _ = await active_llm.complete(system=system, messages=messages, spec=spec)
             return text, []
-        logger.info("Tool selection: %d/%d tools", len(active_tools), len(self.tool_registry))
+        logger.info("Tool selection (%s): %d/%d tools", route.route_type, len(active_tools), len(self.tool_registry))
 
         self._emit("planning", {"step": "understanding", "message": "Understanding request..."})
         self._emit("planning", {"step": "identifying_tools", "message": "Identifying required tools..."})
 
         system, messages, spec = self._build_run_args(
-            user_input, conversation_history, tier, system_prompt_override
+            user_input, enriched_history, route.tier, system_prompt_override
         )
         usage_sink = lambda _u: None
 
-        loop_result = await self.llm.run_tools(
+        loop_result = await active_llm.run_tools(
             system=system,
             messages=messages,
             tools=active_tools,
@@ -514,19 +598,45 @@ class AgentExecutor:
             on_usage=usage_sink,
         )
         response_text = loop_result.text
-        tool_calls = loop_result.tool_calls
+        tool_calls = list(loop_result.tool_calls)
 
         if tool_calls:
             logger.info("Agent completed with %d tool call(s): %s",
                         len(tool_calls), [tc["name"] for tc in tool_calls])
 
-            has_error = any("'success': False" in str(tc.get("result", "")) or "'error':" in str(tc.get("result", "")) for tc in tool_calls)
-            if self._qa_enabled and (has_error or len(tool_calls) > 2) and not self._is_simple_lookup(tool_calls):
+            evidence = self._qa_verifier.verify_evidence(tool_calls)
+            if not evidence.passed and self._qa_enabled:
+                logger.info("Evidence verification failed; attempting bounded self-correction: %s", evidence.failed_items)
+                recovery_prompt = (
+                    f"Evidence verification detected tool failure(s):\n"
+                    f"- " + "\n- ".join(evidence.failed_items) + "\n\n"
+                    f"Original request: {user_input}\n"
+                    f"Analyze why it failed, adjust arguments or pick an alternative supported tool, and retry once. "
+                    f"If authorization or missing credentials prevent recovery, explain truthfully."
+                )
+                rec_sys, rec_msgs, rec_spec = self._build_run_args(
+                    recovery_prompt, enriched_history, route.tier, system_prompt_override
+                )
+                try:
+                    rec_res = await active_llm.run_tools(
+                        system=rec_sys,
+                        messages=rec_msgs,
+                        tools=active_tools,
+                        executor=self._execute_tool,
+                        spec=rec_spec,
+                        max_iterations=5,
+                        on_usage=usage_sink,
+                    )
+                    tool_calls.extend(rec_res.tool_calls)
+                    response_text = rec_res.text or response_text
+                except Exception as rec_err:
+                    logger.debug("Bounded recovery skipped: %s", rec_err)
+            elif self._qa_enabled and len(tool_calls) > 2 and not self._is_simple_lookup(tool_calls):
                 try:
                     qa_result = await self._qa_verifier.verify(
                         task_prompt=user_input,
                         task_result=response_text,
-                        llm=self.llm,
+                        llm=active_llm,
                         tier="fast",
                     )
                     if qa_result.conclusive and not qa_result.passed:
@@ -543,9 +653,9 @@ class AgentExecutor:
                             f"Please provide a corrected response addressing these issues."
                         )
                         retry_sys, retry_msgs, retry_spec = self._build_run_args(
-                            retry_prompt, conversation_history, tier, system_prompt_override
+                            retry_prompt, enriched_history, tier, system_prompt_override
                         )
-                        retry_result = await self.llm.run_tools(
+                        retry_result = await active_llm.run_tools(
                             system=retry_sys,
                             messages=retry_msgs,
                             tools=[t for t in active_tools if is_side_effect_free(t["name"])],
@@ -653,6 +763,22 @@ class AgentExecutor:
             duration = time.time() - start_time
             circuit.record_success()
             result_str = str(result)
+            if isinstance(result, dict):
+                if tool_name == "browser.search_web" and result.get("results"):
+                    working_memory.set_search_results(
+                        [
+                            {"title": r.get("title", ""), "url": r.get("url", "")}
+                            for r in result["results"]
+                        ],
+                        query=str(tool_input.get("query", "")),
+                        site="web",
+                    )
+                elif tool_name == "email.read" and result.get("emails"):
+                    working_memory.set_emails(result["emails"])
+                else:
+                    created = result.get("path") or result.get("saved_path") or result.get("zip_path") or result.get("output_path")
+                    if created and result.get("success", True):
+                        working_memory.add_created_path(str(created))
             record_tool_audit(tool_name, tool_input, allowed=True, success=True,
                               duration_s=duration, result_preview=result_str,
                               trace_id=tool_input.get("trace_id", ""))

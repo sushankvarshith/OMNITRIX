@@ -2,8 +2,6 @@ import React, { useState } from 'react';
 import { Maximize2, Send } from 'lucide-react';
 import { soundEngine } from '../utils/soundEngine';
 import { HolographicAssistant } from './HolographicAssistant';
-import { AlienHeadIcon, DnaHelixIcon, TargetMissionIcon } from './OmnitrixIcons';
-import type { OmnitrixSectionId } from '../data/omnitrixData';
 
 export interface AiChatMessage {
   id: string;
@@ -17,7 +15,6 @@ interface RightAiPanelProps {
   isThinking: boolean;
   onSendMessage: (prompt: string) => Promise<void>;
   onExpandConsole: () => void;
-  onQuickNavigate: (sectionId: OmnitrixSectionId) => void;
   glowIntensity: number;
 }
 
@@ -26,7 +23,6 @@ export const RightAiPanel: React.FC<RightAiPanelProps> = ({
   isThinking,
   onSendMessage,
   onExpandConsole,
-  onQuickNavigate,
   glowIntensity,
 }) => {
   const [input, setInput] = useState('');
@@ -42,12 +38,6 @@ export const RightAiPanel: React.FC<RightAiPanelProps> = ({
     soundEngine.playTick();
     await onSendMessage(trimmed);
   };
-
-  const quickActions: { id: OmnitrixSectionId; label: string; icon: React.ReactNode }[] = [
-    { id: 'dna-scanner', label: 'DNA Scan', icon: <DnaHelixIcon className="w-4 h-4" /> },
-    { id: 'alien-database', label: 'Alien Profiles', icon: <AlienHeadIcon className="w-4 h-4" /> },
-    { id: 'games', label: 'Mission Hub', icon: <TargetMissionIcon className="w-4 h-4" /> },
-  ];
 
   return (
     <aside
@@ -139,27 +129,6 @@ export const RightAiPanel: React.FC<RightAiPanelProps> = ({
         </button>
       </form>
 
-      {/* Bottom 3 Quick Action Tiles (DNA Scan, Alien Profiles, Mission Hub) */}
-      <div className="mt-2.5 grid grid-cols-3 gap-2">
-        {quickActions.map((act) => (
-          <button
-            key={act.id}
-            type="button"
-            onClick={() => {
-              soundEngine.playSelect();
-              onQuickNavigate(act.id);
-            }}
-            className="group flex items-center gap-1.5 px-2 py-2 rounded-[12px] bg-[#060E1C]/80 border border-[#2C61A8]/55 hover:border-[#B7FF00]/80 hover:bg-[#0B1933]/90 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B7FF00]"
-          >
-            <span className="shrink-0 text-[#B7FF00] group-hover:scale-110 transition-transform">
-              {act.icon}
-            </span>
-            <span className="text-[10px] leading-tight font-medium text-[#DDE9FA] text-left">
-              {act.label}
-            </span>
-          </button>
-        ))}
-      </div>
     </aside>
   );
 };

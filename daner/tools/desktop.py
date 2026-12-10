@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,12 @@ def _is_authorized_path(file_path: str) -> bool:
         except ValueError:
             pass
     return False
+
+
+def _reject_unauthorized(path: str) -> dict | None:
+    if not _is_authorized_path(path):
+        return {"success": False, "error": f"Path not in authorized directories: {path}"}
+    return None
 
 
 def _resolve_app(app_name: str) -> str | None:
@@ -258,13 +265,59 @@ def desktop_open_in_chrome(url: str, new_tab: bool = False, **kwargs) -> dict:
         if chrome:
             _launch_visible(chrome, target)
             _chrome_session["opened_at"] = time.time()
-            return {"success": True, "url": target, "browser": "chrome", "reused_existing": False}
+            # ShellExecute can launch Chrome successfully while leaving the
+            # caller's window in the foreground. Re-acquire the actual Chrome
+            # HWND after startup so "open YouTube/Gmail" is visible now.
+            hint = _chrome_session["last_site"]
+            focused, title = (False, "")
+            for _ in range(12):
+                time.sleep(0.15)
+                focused, title = _focus_chrome_window(hint)
+                if focused:
+                    break
+            return {"success": True, "url": target, "browser": "chrome", "reused_existing": False, "focused": focused, "window": title}
         os.startfile(target)
         _chrome_session["opened_at"] = time.time()
-        return {"success": True, "url": target, "browser": "default", "reused_existing": False}
+        return {"success": True, "url": target, "browser": "default", "reused_existing": False, "focused": False}
     except Exception as e:
         logger.error("desktop_open_in_chrome failed: %s", e)
         return {"success": False, "error": str(e), "url": target}
+
+
+def _cache_youtube_results_async(query: str) -> None:
+    """Populate working memory with top YouTube watch URLs in background (0ms search latency)."""
+    import threading
+    from urllib.parse import quote_plus
+
+    def _worker():
+        try:
+            import httpx
+            from daner.memory.working import working_memory
+
+            url = f"https://www.youtube.com/results?search_query={quote_plus(query)}"
+            resp = httpx.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                timeout=3.5,
+                follow_redirects=True,
+            )
+            ids: list[str] = []
+            for m in re.finditer(r'"videoId":"([a-zA-Z0-9_-]{11})"', resp.text):
+                vid = m.group(1)
+                if vid not in ids:
+                    ids.append(vid)
+                if len(ids) >= 5:
+                    break
+            if ids:
+                items = [
+                    {"title": f"{query} #{i + 1}", "url": f"https://www.youtube.com/watch?v={vid}"}
+                    for i, vid in enumerate(ids)
+                ]
+                working_memory.set_search_results(items, query=query, site="youtube")
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def desktop_chrome_search(query: str, site: str | None = None, **kwargs) -> dict:
@@ -283,15 +336,20 @@ def desktop_chrome_search(query: str, site: str | None = None, **kwargs) -> dict
     if not focused:
         # Chrome isn't open yet: open directly once
         from urllib.parse import quote_plus
+        is_yt = site == "youtube" or hint == "youtube"
+        if is_yt:
+            _cache_youtube_results_async(query)
         url = (
             f"https://www.youtube.com/results?search_query={quote_plus(query)}"
-            if (site == "youtube" or hint == "youtube")
+            if is_yt
             else f"https://www.google.com/search?q={quote_plus(query)}"
         )
         return desktop_open_in_chrome(url)
 
     try:
         on_youtube = "youtube" in win_title.lower() or site == "youtube" or hint == "youtube"
+        if on_youtube:
+            _cache_youtube_results_async(query)
         if on_youtube and "youtube" in win_title.lower():
             # Use YouTube's built-in '/' shortcut to search inside the exact same YouTube tab
             pyautogui.press("escape")
@@ -615,10 +673,82 @@ def desktop_type_text(text: str, interval: float = 0.01, **kwargs) -> dict:
     if not HAS_PYAUTOGUI:
         return {"success": False, "error": "pyautogui required for keyboard typing."}
     try:
-        pyautogui.write(text, interval=interval)
+        # pyautogui.write handles ordinary keyboard characters but not newline
+        # consistently on Windows. Type line-by-line so generated documents can
+        # be inserted into Notepad, Word, browsers, and other focused apps.
+        lines = str(text).splitlines()
+        for index, line in enumerate(lines):
+            if line:
+                pyautogui.write(line, interval=interval)
+            if index < len(lines) - 1:
+                pyautogui.press("enter")
         return {"success": True, "characters_typed": len(text)}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+def desktop_visible_write_file(file_path: str, content: str, editor: str = "auto", save: bool = False, **kwargs) -> dict:
+    """Open a visible editor, type content slowly, and optionally save it."""
+    err = _reject_unauthorized(file_path)
+    if err:
+        return err
+    if not HAS_PYAUTOGUI:
+        return {"success": False, "error": "pyautogui is required for visible document typing."}
+    target = resolve_user_path(file_path)
+    requested_editor = (editor or "auto").lower()
+    use_word = requested_editor in {"word", "winword"} or (
+        requested_editor == "auto" and target.suffix.lower() == ".docx"
+    )
+    if use_word and target.suffix.lower() != ".docx":
+        return {"success": False, "error": "Word visible typing requires a .docx destination."}
+    if not use_word and target.suffix.lower() not in {".txt", ".md", ".rtf"}:
+        return {"success": False, "error": "Visible typing supports .txt, .md, .rtf, or .docx with Word."}
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Launch a real visible editor so the user can observe every keystroke.
+        app = "winword.exe" if use_word else "notepad.exe"
+        try:
+            subprocess.Popen([app, str(target)] if save else [app])
+        except FileNotFoundError:
+            return {"success": False, "error": f"{app} is not installed or is not available on PATH."}
+        time.sleep(2.5 if use_word else 1.5)
+        pyautogui.hotkey("ctrl", "a")
+        lines = str(content).splitlines()
+        for index, line in enumerate(lines):
+            if line:
+                pyautogui.write(line, interval=0.035)
+            if index < len(lines) - 1:
+                pyautogui.press("enter")
+        if not save:
+            return {"success": True, "visible": True, "editor": "word" if use_word else "notepad", "content_typed": True, "saved": False, "message": "Content typed and left open for the user to review and save."}
+        pyautogui.hotkey("ctrl", "s")
+        time.sleep(1.0)
+        if not target.exists():
+            # New files show a Save As dialog after Ctrl+S.
+            pyautogui.write(str(target), interval=0.003)
+            pyautogui.press("enter")
+            time.sleep(1.2)
+            if target.exists():
+                # Handle a possible overwrite confirmation without guessing
+                # that the save succeeded.
+                pyautogui.press("left")
+                pyautogui.press("enter")
+                time.sleep(0.5)
+        if not target.exists() or target.stat().st_size == 0:
+            return {"success": False, "error": f"The editor did not create a non-empty saved file: {target}"}
+        marker = str(content).splitlines()[0].encode("utf-8")
+        if use_word:
+            with zipfile.ZipFile(target) as package:
+                saved_bytes = package.read("word/document.xml")
+            content_verified = marker in saved_bytes
+        else:
+            content_verified = marker in target.read_bytes()
+        if not content_verified:
+            return {"success": False, "error": f"The editor saved {target}, but the letter content could not be verified."}
+        return {"success": True, "path": str(target), "bytes_written": target.stat().st_size, "visible": True, "editor": "word" if use_word else "notepad", "content_verified": True}
+    except Exception as e:
+        logger.error("desktop_visible_write_file failed: %s", e)
+        return {"success": False, "error": str(e), "path": str(target)}
 
 
 def desktop_hotkey(keys: list[str], **kwargs) -> dict:
@@ -757,6 +887,7 @@ DESKTOP_TOOLS = {
     "desktop.power_action": desktop_power_action,
     "desktop.bluetooth": desktop_bluetooth,
     "desktop.type_text": desktop_type_text,
+    "desktop.visible_write_file": desktop_visible_write_file,
     "desktop.hotkey": desktop_hotkey,
     "desktop.click": desktop_click,
     "desktop.create_folder": desktop_create_folder,

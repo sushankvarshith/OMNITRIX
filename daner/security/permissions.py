@@ -106,6 +106,7 @@ TOOL_PERMISSIONS: dict[str, ToolPermission] = {
     "desktop.power_action": _perm(Capability.SYSTEM_CONTROL, Capability.DESTRUCTIVE, risk=RiskLevel.CRITICAL, requires_confirmation=True, reason="Can lock, shut down, or restart the computer."),
     "desktop.bluetooth": _perm(Capability.SYSTEM_CONTROL, risk=RiskLevel.MEDIUM),
     "desktop.type_text": _perm(Capability.SYSTEM_CONTROL, risk=RiskLevel.HIGH),
+    "desktop.visible_write_file": _perm(Capability.WRITE_LOCAL, Capability.SYSTEM_CONTROL, risk=RiskLevel.HIGH),
     "desktop.hotkey": _perm(Capability.SYSTEM_CONTROL, risk=RiskLevel.HIGH),
     "desktop.click": _perm(Capability.SYSTEM_CONTROL, risk=RiskLevel.HIGH),
     "desktop.create_folder": _perm(Capability.WRITE_LOCAL, risk=RiskLevel.MEDIUM),

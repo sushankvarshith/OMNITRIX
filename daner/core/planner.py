@@ -33,6 +33,7 @@ Given a user request, determine if it requires multiple distinct steps, and if s
 </purpose>
 
 <planning_rules>
+All plan titles, descriptions, summaries, and errors must be written in English only.
 Each subtask must be a single, clear action that can be executed independently (given results of prior steps).
 Subtasks must be in execution order.
 Keep subtask titles short (under 60 chars) and descriptions actionable.

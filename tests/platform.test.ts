@@ -13,6 +13,7 @@ process.env.GEMINI_API_KEY = '';
 const { api } = await import('../backend/api');
 const { db, validatePackage, hash, passwordMatches } = await import('../backend/core');
 const { tick } = await import('../backend/worker');
+const { agentCatalog } = await import('../shared/agentCatalog');
 const app = express(); app.use(express.json()); app.use('/api/v1', api);
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>(resolve => server.once('listening', resolve));
@@ -134,7 +135,7 @@ test('provider failures persist as FAILED and cancellation is terminal', async (
 test('wheel agents are account-owned, idempotent, independently activatable, and pause holds queued work', async () => {
   const initialized = (await call('/agents/bootstrap', 'POST', {})).body;
   const builtins = initialized.filter((a: any) => a.builtinKey);
-  assert.equal(builtins.length, 5);
+  assert.equal(builtins.length, agentCatalog.length);
   const repeated = (await call('/agents/bootstrap', 'POST', {})).body.filter((a: any) => a.builtinKey);
   assert.deepEqual(repeated.map((a: any) => a.id).sort(), builtins.map((a: any) => a.id).sort());
   const research = (await call('/agents/builtin/deep-research/activate', 'POST', {})).body;
@@ -191,4 +192,15 @@ test('authentication input rejects unknown fields and normalizes email', async (
   });
   assert.equal(valid.status, 200);
   assert.equal(valid.body.user.email, 'hardening@example.com');
+});
+
+test('Google and GitHub OAuth endpoints fail safely without server credentials and isolate state', async () => {
+  const gStat = await call('/auth/google/status');
+  assert.equal(gStat.status, 200);
+  assert.equal(gStat.body.configured, false);
+  const gStart = await call('/auth/google/start');
+  assert.equal(gStart.status, 503);
+  const ghStat = await call('/auth/github/status');
+  assert.equal(ghStat.status, 200);
+  assert.equal(ghStat.body.connected, false);
 });

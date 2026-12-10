@@ -235,11 +235,18 @@ TOOL_METADATA: dict[str, dict] = {
         "risk_level": "medium", "timeout": 10, "idempotent": True, "verifies": "bluetooth_settings",
     },
     "desktop.type_text": {
-        "description": "Type text into the currently focused desktop window.",
+        "description": "Type or paste complete text, including multiline content, into the currently focused desktop window such as Notepad, Word, a browser field, or another app.",
         "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
         "output_schema": {"type": "object", "properties": {"success": {"type": "boolean"}}},
         "platform": ["windows"], "permissions": ["desktop.type_text"],
         "risk_level": "high", "timeout": 15, "idempotent": False, "verifies": "text_typed",
+    },
+    "desktop.visible_write_file": {
+        "description": "Open a visible Notepad or Word window and type complete multiline content slowly while the user watches. Leave it open for review unless save is explicitly requested.",
+        "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}, "editor": {"type": "string", "enum": ["auto", "notepad", "word"], "default": "auto"}, "save": {"type": "boolean", "default": False}}, "required": ["file_path", "content"]},
+        "output_schema": {"type": "object", "properties": {"success": {"type": "boolean"}, "path": {"type": "string"}, "bytes_written": {"type": "integer"}}},
+        "platform": ["windows"], "permissions": ["desktop.visible_write_file"],
+        "risk_level": "high", "timeout": 30, "idempotent": False, "verifies": "file_written visibly",
     },
     "desktop.hotkey": {
         "description": "Press a keyboard shortcut (e.g. ['ctrl', 'c']).",
@@ -277,7 +284,7 @@ TOOL_METADATA: dict[str, dict] = {
         "risk_level": "low", "timeout": 15, "idempotent": True, "verifies": "content_retrieved",
     },
     "desktop.write_file": {
-        "description": "Write content to a new file in an authorized location.",
+        "description": "Write or replace complete text content in an authorized file. Use this to create, save, or update documents instead of only opening an editor.",
         "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}}, "required": ["file_path", "content"]},
         "output_schema": {"type": "object", "properties": {"success": {"type": "boolean"}, "bytes_written": {"type": "integer"}}},
         "platform": ["windows"], "permissions": ["desktop.write_file"],
@@ -321,7 +328,7 @@ TOOL_METADATA: dict[str, dict] = {
         "risk_level": "low", "timeout": 15, "idempotent": True, "verifies": "content_retrieved",
     },
     "files.write_file": {
-        "description": "Write content to a file.",
+        "description": "Write or replace complete text content in an authorized file. Use this to create, save, or update documents.",
         "input_schema": {"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}}, "required": ["file_path", "content"]},
         "output_schema": {"type": "object", "properties": {"success": {"type": "boolean"}, "bytes_written": {"type": "integer"}}},
         "platform": ["windows"], "permissions": ["files.write_file"],

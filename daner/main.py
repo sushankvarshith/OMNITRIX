@@ -529,7 +529,7 @@ async def voice_stop():
 @app.get("/daner/api/voice/status")
 async def voice_status(after_seq: int = 0):
     return {
-        "running": bg_voice_listener.running,
+        **bg_voice_listener.get_status(),
         "events": bg_voice_listener.get_events(after_id=after_seq),
     }
 

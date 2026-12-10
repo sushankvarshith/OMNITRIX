@@ -1,32 +1,80 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Mail,
   Mic,
   MicOff,
   Paperclip,
+  Power,
+  Search,
   Send,
   ShieldAlert,
   Square,
+  VolumeX,
 } from 'lucide-react';
-import { OmniCore3D } from '../components/3d/OmniCore3D';
+import { DanerCore3D, type DanerVisualState } from '../components/3d/DanerCore3D';
 import {
   OmniApprovalModal,
-  OmniGlassPanel,
   OmniMetalButton,
-  OmniStatusIndicator,
 } from '../components/ui/OmniKit';
 import { useOmnitrixOS } from '../store/useOmnitrixOS';
-import { useDaner } from '../store/DanerContext';
+import { useDaner, type DanerAutomationState } from '../store/DanerContext';
 import type { ExecutionMode } from '../types/os';
+
+function getVisualStateLabel(state: DanerVisualState, executionStageLabel: string): string {
+  switch (state) {
+    case 'deactivated':
+      return 'DANER OFFLINE';
+    case 'activating':
+      return 'INITIALIZING DANER';
+    case 'listening':
+      return 'LISTENING';
+    case 'thinking':
+      return 'ANALYZING DIRECTIVE';
+    case 'executing':
+      return executionStageLabel || 'EXECUTING REQUESTED ACTION...';
+    case 'speaking':
+      return 'RESPONDING';
+    case 'completed':
+      return 'COMPLETED';
+    case 'error':
+      return 'ERROR';
+    case 'awaiting_approval':
+      return 'AWAITING APPROVAL';
+    default:
+      return 'DANER ONLINE';
+  }
+}
+
+function directiveStatusStyle(state: DanerAutomationState): { dot: string; label: string; text: string } {
+  if (state === 'COMPLETED') return { dot: 'bg-[#4ADE80]', label: 'Completed', text: 'text-[#4ADE80]' };
+  if (state === 'EXECUTING' || state === 'UNDERSTANDING' || state === 'PLANNING' || state === 'SPEAKING') {
+    return { dot: 'bg-[#38BDF8]', label: 'Executing', text: 'text-[#38BDF8]' };
+  }
+  if (state === 'AWAITING_APPROVAL' || state === 'ACTIVATING') {
+    return { dot: 'bg-[#FF9D00]', label: 'Pending', text: 'text-[#FFD166]' };
+  }
+  if (state === 'ERROR') return { dot: 'bg-[#F87171]', label: 'Failed', text: 'text-[#F87171]' };
+  if (state === 'CANCELLED' || state === 'DEACTIVATED') {
+    return { dot: 'bg-[#94A3B8]', label: 'Canceled', text: 'text-[#94A3B8]' };
+  }
+  return { dot: 'bg-[#94A3B8]', label: state, text: 'text-[#94A3B8]' };
+}
 
 export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
   reducedMotion = false,
 }) => {
-  const { devices, executionMode, setExecutionMode } = useOmnitrixOS();
+  const { devices, executionMode, setExecutionMode, navigate } = useOmnitrixOS();
   const {
+    isDanerActive,
     automationState,
+    visualState,
+    executionStageLabel,
+    backendConnected,
+    isSpeaking,
+    audioMetricsRef,
     runningCount,
     selectedDeviceId,
     setSelectedDeviceId,
@@ -38,10 +86,15 @@ export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
     isListening,
     bgVoiceActive,
     liveTranscript,
+    setVoiceLanguage,
     toggleMicrophone,
+    activateDaner,
+    deactivateDaner,
+    stopSpeaking,
     availableVoices,
     selectedVoiceUri,
     setSelectedVoiceUri,
+    activeVoiceLabel,
     commandHistory,
     activeReply,
     errorMessage,
@@ -63,40 +116,377 @@ export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
   } = useDaner();
 
   const [expandedStepIds, setExpandedStepIds] = useState<Record<string, boolean>>({});
+  const [expandedDirectives, setExpandedDirectives] = useState<Record<string, boolean>>({});
+  const [directiveFilter, setDirectiveFilter] = useState('');
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [gmailOpen, setGmailOpen] = useState(false);
   const [gmailAddr, setGmailAddr] = useState('');
   const [gmailAppPwd, setGmailAppPwd] = useState('');
   const [gmailBusy, setGmailBusy] = useState(false);
   const [gmailErr, setGmailErr] = useState('');
+
   const selectedDevice = devices.find((d) => d.id === selectedDeviceId) ?? devices[0];
+
+  const filteredHistory = useMemo(() => {
+    const q = directiveFilter.trim().toLowerCase();
+    if (!q) return commandHistory;
+    return commandHistory.filter(
+      (item) =>
+        item.command.toLowerCase().includes(q) ||
+        item.reply.toLowerCase().includes(q) ||
+        (item.toolsUsed ?? []).some((t) => t.toLowerCase().includes(q))
+    );
+  }, [commandHistory, directiveFilter]);
 
   const handleSubmitCommand = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isDanerActive || !commandInput.trim()) return;
     await submitCommand(commandInput);
   };
 
-  const stateTone =
-    automationState === 'AWAITING_APPROVAL'
-      ? 'amber'
-      : automationState === 'ERROR'
-        ? 'red'
-        : automationState === 'COMPLETED' || automationState === 'EXECUTING' || automationState === 'LISTENING'
-          ? 'green'
-          : 'blue';
+  const handleToggleLifecycle = async () => {
+    if (lifecycleBusy) return;
+    setLifecycleBusy(true);
+    try {
+      if (isDanerActive) {
+        await deactivateDaner();
+      } else {
+        await activateDaner();
+      }
+    } finally {
+      setLifecycleBusy(false);
+    }
+  };
+
+  const stateLabel = getVisualStateLabel(visualState, executionStageLabel);
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr_320px] gap-4 items-start">
-        {/* LEFT PANE: History, Capabilities, Selected Device */}
-        <OmniGlassPanel className="p-4 space-y-4">
+    <div className="daner-workspace space-y-4 text-[#F1F5F9]">
+      {/* TOP CONTROL BAR */}
+      <div className="rounded-2xl bg-[#080C12] border border-[#263344] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0D131D] hover:bg-[#151E2B] border border-[#263344] text-xs text-[#F1F5F9] cursor-pointer transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 text-[#38BDF8]" />
+            <span>Back to Dial</span>
+          </button>
           <div>
-            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F2F6F8] uppercase mb-2">
+            <div className="flex items-center gap-2">
+              <span className="font-display text-sm font-bold tracking-[0.18em] text-[#F1F5F9]">
+                DANER CORE
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono-tech border ${
+                  isDanerActive
+                    ? 'border-[#4ADE80]/45 bg-[#0D131D] text-[#4ADE80]'
+                    : 'border-[#263344] bg-[#0D131D] text-[#94A3B8]'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${isDanerActive ? 'bg-[#4ADE80]' : 'bg-[#94A3B8]'}`} />
+                {isDanerActive ? 'ONLINE' : 'OFFLINE'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#94A3B8]">
+              Backend: {backendConnected === true ? 'Connected' : backendConnected === false ? 'Unavailable' : 'Connecting...'} · Voice: {activeVoiceLabel}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleToggleLifecycle()}
+          disabled={lifecycleBusy}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-display font-semibold tracking-wider cursor-pointer transition-all ${
+            isDanerActive
+              ? 'border-[#F87171]/50 bg-[#1B1014] hover:bg-[#27151A] text-[#F87171]'
+              : 'border-[#FF9D00]/60 bg-[#1C1408] hover:bg-[#281C0B] text-[#FFD166]'
+          }`}
+        >
+          <Power className="w-3.5 h-3.5" />
+          <span>{isDanerActive ? 'DEACTIVATE DANER' : 'ACTIVATE DANER'}</span>
+        </button>
+      </div>
+
+      {/* MAIN 3-COLUMN WORKSPACE */}
+      <div className="grid grid-cols-1 lg:grid-cols-[310px_1fr_300px] gap-4 items-start">
+        {/* LEFT PANE: PREVIOUS DIRECTIVES (High-contrast neutral dark charcoal cards) */}
+        <section className="rounded-2xl bg-[#080C12] border border-[#263344] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F1F5F9] uppercase">
+              Previous Directives
+            </h2>
+            <span className="text-[10px] font-mono-tech text-[#94A3B8]">
+              {commandHistory.length}
+            </span>
+          </div>
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={directiveFilter}
+              onChange={(e) => setDirectiveFilter(e.target.value)}
+              placeholder="Search directives..."
+              className="w-full h-8 pl-8 pr-3 rounded-xl bg-[#0D131D] border border-[#263344] text-xs text-[#F1F5F9] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#38BDF8]"
+            />
+          </div>
+
+          {filteredHistory.length === 0 ? (
+            <p className="text-xs text-[#94A3B8] py-4 text-center border border-dashed border-[#263344] rounded-xl">
+              {commandHistory.length === 0 ? 'No directives issued yet.' : 'No matching directives.'}
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-[470px] overflow-y-auto omni-scroll pr-0.5">
+              {filteredHistory.map((item) => {
+                const st = directiveStatusStyle(item.state);
+                const expanded = Boolean(expandedDirectives[item.id]);
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl bg-[#0D131D] hover:bg-[#151E2B] border border-[#263344] transition-colors overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedDirectives((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                      }
+                      className="w-full text-left p-3 cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-semibold text-[#F1F5F9] leading-snug line-clamp-2">
+                          {item.command}
+                        </p>
+                        {expanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-[#94A3B8] shrink-0 mt-0.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-[#94A3B8] shrink-0 mt-0.5" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#94A3B8] mt-1 line-clamp-2 leading-relaxed">
+                        {item.reply}
+                      </p>
+                      <div className="mt-2 flex items-center justify-between text-[10px] font-mono-tech">
+                        <span className={`inline-flex items-center gap-1.5 ${st.text}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                          {st.label}
+                        </span>
+                        <span className="text-[#94A3B8]">{item.timestamp}</span>
+                      </div>
+                    </button>
+
+                    {expanded && (
+                      <div className="px-3 pb-3 pt-2 border-t border-[#263344] space-y-2 text-[11px]">
+                        <p className="text-[#F1F5F9] leading-relaxed whitespace-pre-wrap">
+                          {item.reply}
+                        </p>
+                        {item.toolsUsed && item.toolsUsed.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {item.toolsUsed.map((tool, i) => (
+                              <span
+                                key={`${tool}-${i}`}
+                                className="px-1.5 py-0.5 rounded bg-[#080C12] border border-[#263344] font-mono-tech text-[10px] text-[#38BDF8]"
+                              >
+                                {tool}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {item.error && (
+                          <p className="text-[#F87171] bg-[#1B1014] border border-[#F87171]/35 rounded-lg p-2">
+                            {item.error}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setCommandInput(item.command)}
+                          className="text-[10px] font-mono-tech text-[#FFD166] hover:underline cursor-pointer"
+                        >
+                          Reuse command
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* CENTER HERO: 3D AMBER-GOLD INTELLIGENCE CORE + CONVERSATIONAL CONTROLS */}
+        <section
+          className="rounded-2xl bg-[#030508] border border-[#263344] p-5 flex flex-col items-center relative overflow-hidden"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 50% 34%, rgba(255, 157, 0, 0.11) 0%, rgba(8, 12, 18, 0.92) 55%, #030508 100%)',
+          }}
+        >
+          <div className="w-full flex items-center justify-between gap-2 mb-1">
+            <span className="font-mono-tech text-[11px] uppercase tracking-[0.2em] text-[#FFD166]">
+              {stateLabel}
+            </span>
+            <span className="text-[11px] font-mono-tech text-[#94A3B8]">
+              {runningCount > 0 ? `ACTIVE TASKS: ${runningCount}` : isListening ? 'MIC CAPTURE ACTIVE' : bgVoiceActive ? 'BACKGROUND MIC' : 'STANDBY'}
+            </span>
+          </div>
+
+          <div className="my-1 flex items-center justify-center">
+            <DanerCore3D
+              visualState={visualState}
+              audioMetricsRef={audioMetricsRef}
+              sizeClass="w-64 h-64 sm:w-80 sm:h-80"
+              reducedMotion={reducedMotion}
+            />
+          </div>
+
+           {/* Live Transcript & AI Readout */}
+           <div className="w-full mt-2 space-y-2">
+             {(isListening || bgVoiceActive || liveTranscript) && (
+               <div
+                 aria-live="polite"
+                 aria-label="DANER live voice input"
+                 className="px-3.5 py-2.5 rounded-xl bg-[#0D131D]/90 border border-[#FF9D00]/40 text-xs text-[#FFD166] font-mono-tech"
+               >
+                 <div className="flex items-center gap-2 mb-1 text-[10px] uppercase tracking-[0.14em] text-[#FFB84D]">
+                   <span className={`w-1.5 h-1.5 rounded-full ${isListening || bgVoiceActive ? 'bg-[#4ADE80] animate-pulse' : 'bg-[#94A3B8]'}`} />
+                   {bgVoiceActive ? 'Background voice input' : isListening ? 'DANER is receiving your voice' : 'Voice input received'}
+                 </div>
+                 <div className="text-[#FFD166]">
+                   {liveTranscript ? <>Hearing: &ldquo;{liveTranscript}&rdquo;</> : 'Listening… speak now'}
+                 </div>
+               </div>
+             )}
+            {errorMessage && (
+              <div className="p-3 rounded-xl bg-[#1B1014] border border-[#F87171]/50 text-xs text-[#F87171]">
+                {errorMessage}
+              </div>
+            )}
+            <div className="p-3.5 rounded-2xl bg-[#0D131D]/95 border border-[#263344] text-xs text-[#F1F5F9] leading-relaxed">
+              {isDanerActive ? activeReply : 'DANER is currently offline. Click ACTIVATE DANER to initialize voice and task execution.'}
+            </div>
+          </div>
+
+          {/* Voice / Male Tone / Context Bar */}
+          <div className="w-full mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-mono-tech text-[#94A3B8]">
+              {!isDanerActive
+                ? 'DANER Offline — Press ACTIVATE DANER'
+                : micOn
+                  ? bgVoiceActive
+                    ? 'Mic On — Listening continuously (OS Mic)...'
+                    : isListening
+                      ? 'Mic On — Listening continuously...'
+                      : 'Mic On — Ready'
+                  : 'Mic Off — Type or turn Mic On'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {isSpeaking && (
+                <button
+                  type="button"
+                  onClick={stopSpeaking}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#FF9D00]/55 bg-[#1C1408] text-[#FFD166] text-[11px] cursor-pointer"
+                >
+                  <VolumeX className="w-3 h-3" />
+                  <span>Stop Speaking</span>
+                </button>
+              )}
+              {runningCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleStopExecution}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#F87171]/55 bg-[#1B1014] text-[#F87171] text-[11px] cursor-pointer"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Cancel</span>
+                </button>
+              )}
+              {availableVoices.length > 0 && (
+                <select
+                  aria-label="DANER Male Voice"
+                  value={selectedVoiceUri}
+                  onChange={(e) => setSelectedVoiceUri(e.target.value)}
+                  className="max-w-[175px] px-2 py-1 rounded-lg bg-[#0D131D] border border-[#263344] text-[#94A3B8] text-[11px] focus:outline-none focus:border-[#FF9D00]"
+                >
+                  {availableVoices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name.replace('Microsoft ', '').replace(' Online (Natural)', ' (Male)')}
+                    </option>
+                  ))}
+                </select>
+              )}
+               <select
+                 aria-label="DANER recognition language"
+                 value="en-IN"
+                 onChange={() => setVoiceLanguage('en-IN')}
+                className="px-2 py-1 rounded-lg bg-[#0D131D] border border-[#263344] text-[#94A3B8] text-[11px] focus:outline-none focus:border-[#58DFFF]"
+                 title="DANER uses English for recognition and responses"
+               >
+                 <option value="en-IN">Voice: English only</option>
+               </select>
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D131D] border border-[#263344] text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer">
+                <Paperclip className="w-3.5 h-3.5" />
+                <span>{attachedFileName ?? 'Attach context'}</span>
+                <input
+                  type="file"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) setAttachedFileName(file.name);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Command Composer */}
+          <form onSubmit={handleSubmitCommand} className="w-full mt-3 flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleMicrophone}
+              disabled={!isDanerActive}
+              title={micOn ? 'Turn Mic Off' : 'Turn Mic On'}
+              className={`shrink-0 inline-flex items-center gap-1.5 h-10 px-3 rounded-xl border text-xs font-medium cursor-pointer transition-colors disabled:opacity-45 ${
+                micOn && isDanerActive
+                  ? 'border-[#4ADE80]/55 bg-[#0D131D] text-[#4ADE80]'
+                  : 'border-[#263344] bg-[#0D131D] text-[#94A3B8]'
+              }`}
+            >
+              {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              <span>{micOn ? 'Mic On' : 'Mic Off'}</span>
+            </button>
+
+            <input
+              type="text"
+              value={commandInput}
+              disabled={!isDanerActive}
+              onChange={(e) => setCommandInput(e.target.value)}
+              placeholder={isDanerActive ? "Speak or type command (e.g. 'Open YouTube')..." : 'Activate DANER to send commands...'}
+              className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[#0D131D] border border-[#263344] text-xs text-[#F1F5F9] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#FF9D00] disabled:opacity-50"
+            />
+
+            <button
+              type="submit"
+              disabled={!isDanerActive || !commandInput.trim()}
+              className="shrink-0 inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#FF9D00] hover:bg-[#FFD166] text-[#030508] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-45"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Execute</span>
+            </button>
+          </form>
+        </section>
+
+        {/* RIGHT PANE: EXECUTION NODES, DEVICE, GMAIL INTEGRATION */}
+        <section className="rounded-2xl bg-[#080C12] border border-[#263344] p-4 space-y-4">
+          <div>
+            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F1F5F9] uppercase mb-2">
               Target Device
             </p>
             <select
               value={selectedDeviceId}
               onChange={(e) => setSelectedDeviceId(e.target.value)}
-              className="w-full h-9 px-3 rounded-xl bg-[#080C10] border border-white/15 text-xs text-[#F2F6F8] focus:outline-none focus:border-[#008CFF]"
+              className="w-full h-9 px-3 rounded-xl bg-[#0D131D] border border-[#263344] text-xs text-[#F1F5F9] focus:outline-none focus:border-[#38BDF8]"
             >
               {devices.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -104,48 +494,138 @@ export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
                 </option>
               ))}
             </select>
-            {selectedDevice && !selectedDevice.online && (
-              <p className="text-[11px] text-[#FFB547] mt-1.5 leading-snug">
-                {selectedDevice.unavailableReason ||
-                  'Offline: Only cloud planning steps can execute.'}
-              </p>
-            )}
           </div>
 
           <div>
-            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F2F6F8] uppercase mb-2">
-              DANER Automation State
+            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F1F5F9] uppercase mb-2">
+              Execution Mode
             </p>
-            <div className="flex items-center gap-2">
-              <OmniStatusIndicator label={automationState.replace('_', ' ')} tone={stateTone} />
-              <span className="text-[10px] font-mono-tech text-[#94A4AE]">
-                {runningCount > 0 ? `PARALLEL (${runningCount})` : automationState}
-              </span>
-            </div>
-          </div>
-
-          <div>
-            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F2F6F8] uppercase mb-2">
-              Available Capabilities
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {(selectedDevice?.capabilities ?? []).map((cap) => (
-                <span
-                  key={cap}
-                  className="px-2 py-0.5 rounded-md bg-[#080C10] border border-[#008CFF]/35 font-mono-tech text-[10px] text-[#58DFFF]"
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#0D131D] border border-[#263344]">
+              {(['cloud', 'local', 'hybrid'] as ExecutionMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setExecutionMode(m)}
+                  className={`py-1.5 rounded-lg text-[10px] font-display uppercase tracking-wider cursor-pointer transition-all ${
+                    executionMode === m
+                      ? 'bg-[#FF9D00] text-[#030508] font-bold'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
                 >
-                  {cap}
-                </span>
+                  {m}
+                </button>
               ))}
             </div>
           </div>
 
           <div>
-            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F2F6F8] uppercase mb-2">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F1F5F9] uppercase">
+                Action Plan Nodes
+              </h2>
+              <span className="text-[10px] font-mono-tech text-[#94A3B8]">{automationState}</span>
+            </div>
+
+            {steps.length === 0 ? (
+              <div className="p-3.5 rounded-xl border border-dashed border-[#263344] text-xs text-[#94A3B8] text-center">
+                Submit a directive to inspect steps, tools, and verification gates.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {steps.map((step, idx) => {
+                  const expanded = Boolean(expandedStepIds[step.id]);
+                  const toneDot =
+                    step.status === 'Verified'
+                      ? 'bg-[#4ADE80]'
+                      : step.status === 'Waiting for approval'
+                        ? 'bg-[#FF9D00]'
+                        : step.status === 'Failed'
+                          ? 'bg-[#F87171]'
+                          : 'bg-[#38BDF8]';
+                  return (
+                    <div key={step.id} className="rounded-xl bg-[#0D131D] border border-[#263344] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedStepIds((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
+                        }
+                        className="w-full p-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#151E2B]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-[#F1F5F9] truncate">
+                            {idx + 1}. {step.title}
+                          </p>
+                          <div className="mt-1 flex items-center gap-1.5 text-[10px] font-mono-tech text-[#94A3B8]">
+                            <span className={`w-1.5 h-1.5 rounded-full ${toneDot}`} />
+                            <span>{step.status}</span>
+                          </div>
+                        </div>
+                        {expanded ? (
+                          <ChevronDown className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
+                        )}
+                      </button>
+                      {expanded && (
+                        <div className="px-3 pb-3 pt-1.5 border-t border-[#263344] text-[11px] space-y-1.5">
+                          <p className="text-[#94A3B8]">
+                            <strong className="text-[#F1F5F9]">Purpose:</strong> {step.purpose}
+                          </p>
+                          <p className="font-mono-tech text-[#38BDF8]">Tool: {step.tool}</p>
+                          {step.output && (
+                            <div className="p-2 rounded-lg bg-[#080C12] border border-[#263344] text-[#F1F5F9]">
+                              {step.output}
+                            </div>
+                          )}
+                          {step.error && (
+                            <div className="p-2 rounded-lg bg-[#1B1014] border border-[#F87171]/40 text-[#F87171]">
+                              {step.error}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {automationState === 'AWAITING_APPROVAL' && approvalPayload && (
+              <OmniMetalButton
+                variant="lime"
+                className="w-full mt-2"
+                onClick={() => setApprovalModalOpen(true)}
+              >
+                <ShieldAlert className="w-4 h-4" /> Review Pending Approval
+              </OmniMetalButton>
+            )}
+          </div>
+
+          {selectedTools.length > 0 && (
+            <div>
+              <p className="font-mono-tech text-[10px] text-[#94A3B8] uppercase mb-1.5">
+                Selected Tools & Permissions
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {[...selectedTools, ...requiredPerms].map((item, idx) => (
+                  <span
+                    key={`${item}-${idx}`}
+                    className="px-2 py-0.5 rounded bg-[#0D131D] border border-[#263344] font-mono-tech text-[10px] text-[#94A3B8]"
+                  >
+                    {item}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Gmail Integration */}
+          <div className="pt-2 border-t border-[#263344]">
+            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F1F5F9] uppercase mb-2">
               Gmail Connection
             </p>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-mono-tech text-[#94A4AE]">
+              <span className="text-[11px] font-mono-tech text-[#94A3B8]">
                 {gmailStatus?.connected ? `Connected (${gmailStatus.mode})` : 'Not connected'}
               </span>
               <button
@@ -154,18 +634,18 @@ export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
                   setGmailOpen((v) => !v);
                   setGmailErr('');
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#080C10] border border-[#008CFF]/40 text-[10px] text-[#58DFFF] hover:border-[#B6FF12] cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0D131D] border border-[#263344] text-[10px] text-[#38BDF8] hover:border-[#FF9D00] cursor-pointer"
               >
                 <Mail className="w-3 h-3" />
                 <span>{gmailStatus?.connected ? 'Manage' : 'Connect Gmail'}</span>
               </button>
             </div>
             {gmailOpen && (
-              <div className="mt-2 p-2.5 rounded-xl bg-[#080C10]/95 border border-white/12 space-y-2 text-[11px]">
+              <div className="mt-2 p-2.5 rounded-xl bg-[#0D131D] border border-[#263344] space-y-2 text-[11px]">
                 {gmailStatus?.oauth_client_available && (
                   <OmniMetalButton
                     size="sm"
-                    variant="lime"
+                    variant="cobalt"
                     loading={gmailBusy}
                     className="w-full"
                     onClick={() => {
@@ -182,24 +662,22 @@ export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
                 )}
                 <input
                   type="email"
-                  aria-label="Gmail address"
                   value={gmailAddr}
                   onChange={(e) => setGmailAddr(e.target.value)}
                   placeholder="Gmail address"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#05080C] border border-white/15 text-[11px] text-[#F2F6F8]"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#080C12] border border-[#263344] text-[11px] text-[#F1F5F9]"
                 />
                 <input
                   type="password"
-                  aria-label="Google app password"
                   value={gmailAppPwd}
                   onChange={(e) => setGmailAppPwd(e.target.value)}
                   placeholder="16-char Google App Password"
-                  className="w-full h-8 px-2.5 rounded-lg bg-[#05080C] border border-white/15 text-[11px] text-[#F2F6F8]"
+                  className="w-full h-8 px-2.5 rounded-lg bg-[#080C12] border border-[#263344] text-[11px] text-[#F1F5F9]"
                 />
-                {gmailErr && <p className="text-[10px] text-[#FF7A7A]">{gmailErr}</p>}
+                {gmailErr && <p className="text-[10px] text-[#F87171]">{gmailErr}</p>}
                 <OmniMetalButton
                   size="sm"
-                  variant="lime"
+                  variant="cobalt"
                   loading={gmailBusy}
                   disabled={!gmailAddr.trim() || !gmailAppPwd.trim()}
                   className="w-full"
@@ -220,304 +698,7 @@ export const DanerWorkspacePage: React.FC<{ reducedMotion?: boolean }> = ({
               </div>
             )}
           </div>
-
-          <div>
-            <p className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F2F6F8] uppercase mb-2">
-              Previous Directives
-            </p>
-            {commandHistory.length === 0 ? (
-              <p className="text-[11px] text-[#94A4AE]">No directives issued in this session yet.</p>
-            ) : (
-              <div className="space-y-2 max-h-60 overflow-y-auto omni-scroll">
-                {commandHistory.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setCommandInput(item.command)}
-                    className="w-full text-left p-2.5 rounded-xl bg-[#080C10]/85 border border-white/8 hover:border-[#B6FF12]/50 text-xs cursor-pointer"
-                  >
-                    <p className="text-[#F2F6F8] truncate font-medium">{item.command}</p>
-                    <p className="text-[10px] font-mono-tech text-[#94A4AE] mt-0.5">
-                      {item.timestamp} · {item.state}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </OmniGlassPanel>
-
-        {/* CENTER PANE: Holographic 3D Core, Reactive Voice Wave, Response & Composer */}
-        <OmniGlassPanel accent={stateTone === 'amber' ? 'amber' : stateTone === 'red' ? 'red' : 'lime'} className="p-5 flex flex-col items-center">
-          <div className="w-full flex items-center justify-between gap-2 mb-2">
-            <div>
-              <h1 className="font-display text-sm sm:text-base font-bold tracking-[0.18em] text-[#F2F6F8]">
-                DANER INTELLIGENCE CORE
-              </h1>
-              <p className="text-[11px] text-[#94A4AE]">
-                Persistent Voice & Concurrent Action Orchestrator
-              </p>
-            </div>
-            <OmniStatusIndicator label={automationState.replace('_', ' ').toUpperCase()} tone={stateTone} />
-          </div>
-
-          {/* 3D Holographic Core */}
-          <div className="relative flex flex-col items-center justify-center my-1">
-            <OmniCore3D
-              variant="daner"
-              danerState={automationState.toLowerCase() as any}
-              sizeClass="w-56 h-56 sm:w-64 sm:h-64"
-              reducedMotion={reducedMotion}
-            />
-
-            {/* Reactive Voice Wave Strip */}
-            <div className="flex items-end justify-center gap-1 h-7 -mt-3">
-              {Array.from({ length: 18 }).map((_, i) => {
-                const active =
-                  isListening ||
-                  bgVoiceActive ||
-                  runningCount > 0 ||
-                  automationState === 'EXECUTING' ||
-                  automationState === 'PLANNING' ||
-                  automationState === 'UNDERSTANDING' ||
-                  automationState === 'VERIFYING';
-                const heightPx = active
-                  ? 8 + ((i * 11) % 20)
-                  : automationState === 'AWAITING_APPROVAL'
-                    ? 10
-                    : 4;
-                return (
-                  <span
-                    key={i}
-                    className={`w-1 rounded-full transition-all duration-200 ${
-                      automationState === 'AWAITING_APPROVAL'
-                        ? 'bg-[#FFB547]'
-                        : automationState === 'ERROR'
-                          ? 'bg-[#FF4545]'
-                          : 'bg-[#B6FF12]'
-                    }`}
-                    style={{ height: `${heightPx}px`, opacity: active ? 0.95 : 0.45 }}
-                  />
-                );
-              })}
-            </div>
-          </div>
-
-          {/* AI Response & Error Readout */}
-          <div className="w-full mt-3 space-y-2">
-            {errorMessage && (
-              <div className="p-3 rounded-xl bg-[#24090B]/85 border border-[#FF4545]/55 text-xs text-[#FFD2D2]">
-                {errorMessage}
-              </div>
-            )}
-            <div role="status" aria-live="polite" className="p-3.5 rounded-2xl bg-[#080C10]/90 border border-white/12 text-xs text-[#F2F6F8] leading-relaxed">
-              {activeReply}
-            </div>
-          </div>
-
-          {/* Voice Status & Tone Bar */}
-          <div className="w-full mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <span className="font-mono-tech text-[#94A4AE]">
-              {liveTranscript
-                ? `Hearing: "${liveTranscript}"`
-                : micOn
-                  ? bgVoiceActive
-                    ? 'Mic On — Listening continuously (OS Mic)...'
-                    : isListening
-                      ? 'Mic On — Listening continuously across OMNITRIX...'
-                      : 'Mic On — Ready'
-                  : 'Mic Off — Type or turn Mic On'}
-            </span>
-            <div className="flex items-center gap-2">
-              {availableVoices.length > 0 && (
-                <select
-                  aria-label="DANER Voice Tone"
-                  value={selectedVoiceUri}
-                  onChange={(e) => setSelectedVoiceUri(e.target.value)}
-                  className="max-w-[175px] px-2 py-1 rounded-lg bg-[#080C10] border border-white/12 text-[#94A4AE] text-[11px] focus:outline-none focus:border-[#B6FF12]"
-                >
-                  {availableVoices.map((v) => (
-                    <option key={v.voiceURI} value={v.voiceURI}>
-                      {v.name.replace('Microsoft ', '').replace(' Online (Natural)', ' (Natural)')}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#080C10] border border-white/12 text-[#94A4AE] hover:text-white cursor-pointer">
-                <Paperclip className="w-3.5 h-3.5" />
-                <span>{attachedFileName ?? 'Attach context'}</span>
-                <input
-                  type="file"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) setAttachedFileName(file.name);
-                  }}
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* Command Composer */}
-          <form onSubmit={handleSubmitCommand} className="w-full mt-3 flex items-center gap-2">
-            <OmniMetalButton
-              variant={micOn ? 'lime' : 'gunmetal'}
-              onClick={toggleMicrophone}
-              title={micOn ? 'Turn Mic Off' : 'Turn Mic On'}
-            >
-              {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-              <span>{micOn ? 'Mic On' : 'Mic Off'}</span>
-            </OmniMetalButton>
-            <input
-              type="text"
-              aria-label="Command for DANER"
-              value={commandInput}
-              onChange={(e) => setCommandInput(e.target.value)}
-              placeholder="Speak or type any command (e.g. 'Open YouTube', 'Check battery')..."
-              className="flex-1 h-10 px-4 rounded-xl bg-[#080C10]/95 border border-[#008CFF]/45 text-xs text-[#F2F6F8] placeholder:text-[#94A4AE] focus:outline-none focus:border-[#B6FF12]"
-            />
-            <OmniMetalButton
-              type="submit"
-              variant="lime"
-              disabled={!commandInput.trim()}
-            >
-              <Send className="w-3.5 h-3.5" /> Execute
-            </OmniMetalButton>
-            {runningCount > 0 && (
-              <OmniMetalButton variant="danger" onClick={handleStopExecution}>
-                <Square className="w-3.5 h-3.5" /> Stop
-              </OmniMetalButton>
-            )}
-          </form>
-        </OmniGlassPanel>
-
-        {/* RIGHT PANE: Generated Action Plan Tree, Mode, Permissions, Stop */}
-        <OmniGlassPanel className="p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-[11px] font-semibold tracking-[0.18em] text-[#F2F6F8] uppercase">
-              Action Plan Nodes
-            </h2>
-            {activeTaskId && runningCount > 0 && (
-              <OmniMetalButton size="sm" variant="danger" onClick={handleStopExecution}>
-                Stop
-              </OmniMetalButton>
-            )}
-          </div>
-
-          {/* Mode Selector */}
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#080C10] border border-white/10">
-            {(['cloud', 'local', 'hybrid'] as ExecutionMode[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setExecutionMode(m)}
-                className={`py-1.5 rounded-lg text-[10px] font-display uppercase tracking-wider cursor-pointer transition-all ${
-                  executionMode === m
-                    ? 'bg-[#B6FF12] text-[#05080B] font-bold'
-                    : 'text-[#94A4AE] hover:text-white'
-                }`}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-
-          {steps.length === 0 ? (
-            <div className="p-4 rounded-xl border border-dashed border-white/12 text-xs text-[#94A4AE] text-center">
-              Submit a directive to inspect the step-by-step execution graph, required tools, and approval gates.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {steps.map((step, idx) => {
-                const expanded = Boolean(expandedStepIds[step.id]);
-                const tone =
-                  step.status === 'Verified'
-                    ? 'green'
-                    : step.status === 'Waiting for approval'
-                      ? 'amber'
-                      : step.status === 'Failed'
-                        ? 'red'
-                        : step.status === 'Running'
-                          ? 'blue'
-                          : 'silver';
-                return (
-                  <div
-                    key={step.id}
-                    className="rounded-xl bg-[#080C10]/90 border border-white/12 overflow-hidden"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedStepIds((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
-                      }
-                      className="w-full p-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#101820]"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-[#F2F6F8] truncate">
-                          {idx + 1}. {step.title}
-                        </p>
-                        <div className="mt-1">
-                          <OmniStatusIndicator label={step.status} tone={tone} />
-                        </div>
-                      </div>
-                      {expanded ? (
-                        <ChevronDown className="w-4 h-4 text-[#94A4AE] shrink-0" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-[#94A4AE] shrink-0" />
-                      )}
-                    </button>
-                    {expanded && (
-                      <div className="px-3 pb-3 pt-1 border-t border-white/8 text-[11px] space-y-1.5">
-                        <p className="text-[#94A4AE]">
-                          <strong className="text-[#F2F6F8]">Purpose:</strong> {step.purpose}
-                        </p>
-                        <p className="font-mono-tech text-[#58DFFF]">Tool: {step.tool}</p>
-                        {step.output && (
-                          <div className="p-2 rounded-lg bg-[#081A0E]/80 border border-[#A6FF36]/30 text-[#D8FFAA]">
-                            {step.output}
-                          </div>
-                        )}
-                        {step.error && (
-                          <div className="p-2 rounded-lg bg-[#24090B]/80 border border-[#FF4545]/40 text-[#FFB5B5]">
-                            {step.error}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {automationState === 'AWAITING_APPROVAL' && approvalPayload && (
-            <OmniMetalButton
-              variant="lime"
-              className="w-full"
-              onClick={() => setApprovalModalOpen(true)}
-            >
-              <ShieldAlert className="w-4 h-4" /> Review Pending Approval
-            </OmniMetalButton>
-          )}
-
-          {selectedTools.length > 0 && (
-            <div>
-              <p className="font-mono-tech text-[10px] text-[#94A4AE] uppercase mb-1.5">
-                Selected Tools & Permissions
-              </p>
-              <div className="flex flex-wrap gap-1">
-                {[...selectedTools, ...requiredPerms].map((item, idx) => (
-                  <span
-                    key={`${item}-${idx}`}
-                    className="px-2 py-0.5 rounded bg-[#101820] border border-white/10 font-mono-tech text-[10px] text-[#94A4AE]"
-                  >
-                    {item}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </OmniGlassPanel>
+        </section>
       </div>
 
       {/* Smoked-Glass Approval Gate Modal */}

@@ -1,0 +1,11 @@
+# OMNITRIX AI Call Receiver Pinned Python Dependencies (Python 3.11+)
+fastapi==0.115.0
+uvicorn==0.30.0
+pydantic==2.8.2
+httpx==0.29.0
+websockets==15.0.1
+google-genai==1.46.0
+openai==3.65.0
+python-multipart==0.0.9
+pytest==8.2.0
+pytest-asyncio==0.24.0

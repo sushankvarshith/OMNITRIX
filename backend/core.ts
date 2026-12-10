@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { createHash, randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomUUID, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 
 export const id = () => randomUUID();
@@ -18,7 +18,25 @@ CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,owner TEX
 CREATE INDEX IF NOT EXISTS records_owner ON records(owner,kind);
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,owner TEXT NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,lease INTEGER);
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
+CREATE TABLE IF NOT EXISTS oauth_accounts(provider TEXT NOT NULL,provider_id TEXT NOT NULL,user_id TEXT NOT NULL,email TEXT NOT NULL DEFAULT '',username TEXT NOT NULL DEFAULT '',access_token_enc TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(provider,provider_id));
+CREATE INDEX IF NOT EXISTS oauth_user ON oauth_accounts(user_id,provider);
 PRAGMA user_version=1;`);
+const secretSeed = process.env.OMNITRIX_SECRET_KEY || process.env.CALL_RECEIVER_SECRET_KEY || process.env.CALL_RECEIVER_INTERNAL_SECRET || `omnitrix-local-${dbPath}`;
+const aesKey = createHash('sha256').update(secretSeed).digest();
+export function sealSecret(plaintext: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', aesKey, iv);
+  const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `gcm:${iv.toString('hex')}:${enc.toString('hex')}:${tag.toString('hex')}`;
+}
+export function unsealSecret(token: string): string {
+  const [ver, ivHex, encHex, tagHex] = String(token || '').split(':');
+  if (ver !== 'gcm' || !ivHex || !encHex || !tagHex) throw new Error('Invalid sealed secret');
+  const decipher = createDecipheriv('aes-256-gcm', aesKey, Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(encHex, 'hex')), decipher.final()]).toString('utf8');
+}
 export function transaction<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try { const result = fn(); db.exec('COMMIT'); return result; }

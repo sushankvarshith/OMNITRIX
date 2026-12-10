@@ -424,6 +424,18 @@ def test_voice_echo_guard_and_gmail_status():
     assert _is_echo("how can I help you", "Hello boss, how can I help you now?", now) is True
     assert _is_echo("Open YouTube and search for movies", "Hello boss, how can I help you now?", now) is False
 
+    from daner.voice.listener import BackgroundVoiceListener, _clean_for_speech
+    listener = BackgroundVoiceListener()
+    listener._running = True
+    listener._phase = "transcribing"
+    listener._current_command = "open YouTube and play a video"
+    assert listener.get_status() == {
+        "running": True,
+        "phase": "transcribing",
+        "current_command": "open YouTube and play a video",
+    }
+    assert len(_clean_for_speech("word " * 500)) > 1400
+
     status = get_gmail_status("nonexistent_test_user")
     assert "connected" in status and "mode" in status
 
@@ -456,6 +468,83 @@ def test_voice_echo_guard_and_gmail_status():
     from daner.providers.gemini import GeminiProvider
     gp = GeminiProvider()
     assert isinstance(gp.is_configured(), bool)
+
+
+def test_daner_v2_evidence_working_memory_router_and_recovery(tmp_path):
+    """Test Phase 1 & 2 upgrades: evidence verification, ordinal follow-up, routing, and bounded recovery."""
+    from daner.core.verifier import QAVerifier
+    from daner.core.executor import AgentExecutor
+    from daner.memory.working import working_memory
+    from daner.providers.router import ModelRouter
+    from daner.providers.base import ToolLoopResult
+
+    # 1. Evidence-based verification against real files on disk
+    existing_file = tmp_path / "ok.txt"
+    existing_file.write_text("ok", encoding="utf-8")
+    missing_file = tmp_path / "missing.txt"
+    qa = QAVerifier()
+
+    ev_ok = qa.verify_evidence([{"name": "files.write_file", "result": str({"success": True, "path": str(existing_file)})}])
+    assert ev_ok.passed is True and len(ev_ok.verified_items) == 1
+
+    ev_bad = qa.verify_evidence([{"name": "files.write_file", "result": str({"success": True, "path": str(missing_file)})}])
+    assert ev_bad.passed is False and any("does not exist" in x for x in ev_bad.failed_items)
+
+    # 2. Working memory ordinal follow-up ("play the second one")
+    working_memory.set_search_results(
+        [
+            {"title": "Java Intro #1", "url": "https://www.youtube.com/watch?v=vid11111111"},
+            {"title": "Java Intro #2", "url": "https://www.youtube.com/watch?v=vid22222222"},
+        ],
+        query="java tutorials",
+        site="youtube",
+    )
+    opened_urls = []
+    ord_ex = AgentExecutor(llm=object(), tool_registry={
+        "desktop.chrome_navigate_same_tab": {
+            "name": "desktop.chrome_navigate_same_tab",
+            "timeout": 5,
+            "fn": lambda url, **kw: opened_urls.append(url) or {"success": True, "url": url},
+        },
+    })
+    ord_txt, ord_calls = asyncio.run(ord_ex.execute("play the second one"))
+    assert opened_urls == ["https://www.youtube.com/watch?v=vid22222222"]
+    assert ord_calls[0]["name"] == "desktop.chrome_navigate_same_tab"
+    assert "Java Intro #2" in ord_txt
+
+    # 3. Model router tiers
+    router = ModelRouter(primary_llm=object())
+    assert router.classify("open youtube", fast_matched=True).route_type == "direct_fast"
+    assert router.classify("what is gravity?", has_tools=False).route_type == "qa_direct"
+    assert router.classify("summarize and analyze multiple research papers step by step", has_tools=True).route_type == "cloud_reasoning"
+
+    # 4. Bounded self-correction on tool failure
+    attempts = {"count": 0}
+    class RecoveringLLM:
+        async def run_tools(self, *, system, messages, tools, executor, spec, max_iterations, on_usage):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                r = await executor("files.write_file", {"file_path": str(missing_file), "content": "x"})
+                return ToolLoopResult(text="failed first", tool_calls=[{"name": "files.write_file", "result": r}])
+            r = await executor("files.write_file", {"file_path": str(existing_file), "content": "recovered"})
+            return ToolLoopResult(text="Recovered and saved file.", tool_calls=[{"name": "files.write_file", "result": r}])
+
+    rec_ex = AgentExecutor(llm=RecoveringLLM(), tool_registry={
+        "files.write_file": {
+            "name": "files.write_file",
+            "description": "Write file",
+            "input_schema": {"type": "object", "properties": {}},
+            "timeout": 5,
+            "fn": lambda file_path, content, **kw: (
+                {"success": False, "error": "First path failed"}
+                if "missing.txt" in file_path
+                else {"success": True, "path": str(existing_file)}
+            ),
+        }
+    })
+    rec_txt, rec_calls = asyncio.run(rec_ex.execute("write recovery file"))
+    assert attempts["count"] == 2
+    assert "Recovered" in rec_txt and len(rec_calls) == 2
 
 
 if __name__ == "__main__":

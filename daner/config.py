@@ -36,6 +36,8 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 LLM_PROVIDER = os.getenv("DANER_LLM_PROVIDER", "gemini")  # gemini, openai, anthropic, ollama
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+GEMINI_API_VERSION = os.getenv("GEMINI_API_VERSION", "v1")
+os.environ.setdefault("GOOGLE_GENAI_API_VERSION", GEMINI_API_VERSION)
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")

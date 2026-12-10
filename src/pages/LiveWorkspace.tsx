@@ -1,25 +1,31 @@
 import { ModalDialog } from '../components/ui/ModalDialog';
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, ArrowLeft, Bot, Box, Cpu, Database, FileText, LayoutDashboard, Link2, LogOut, MessageSquare, Monitor, Plus, RefreshCw, Settings, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { Activity, ArrowLeft, Bot, Box, Code2, Cpu, Database, FileText, LayoutDashboard, Link2, LogOut, MessageSquare, Monitor, Network, Plus, RefreshCw, Settings, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { request } from '../services/liveApi';
 import { useAuth } from '../auth/AuthGate';
 import { agentCatalog } from '../../shared/agentCatalog';
 import { useAgentLifecycle, AgentLifecycleButton } from '../store/AgentLifecycle';
 import { useOmnitrixOS } from '../store/useOmnitrixOS';
 import { AgentWorkspace } from './AgentWorkspace';
+const DelegatorWorkspace = React.lazy(async () => ({ default: (await import('./DelegatorWorkspace')).DelegatorWorkspace }));
 import './live.css';
 import './agent-lifecycle.css';
 
 const DanerWorkspacePage = React.lazy(async () => ({ default: (await import('./DanerWorkspacePage')).DanerWorkspacePage }));
+const ScreenixWorkspace = React.lazy(() => import('./ScreenixWorkspace'));
+const CallReceiverWorkspacePage = React.lazy(async () => ({ default: (await import('./CallReceiverWorkspacePage')).CallReceiverWorkspacePage }));
+const CodePartnerWorkspacePage = React.lazy(async () => ({ default: (await import('./CodePartnerWorkspacePage')).CodePartnerWorkspacePage }));
+const ResearchixWorkspace = React.lazy(async () => ({ default: (await import('./ResearchixWorkspace')).ResearchixWorkspace }));
 
 const nav = [
   ['dashboard', 'Command Center', LayoutDashboard], ['daner', 'DANER', Zap],
-  ['agents/research', 'Deep Research', FileText], ['agents/tutor', 'Smart Tutor', Bot],
-  ['agents/observer', 'Screen Observer', Monitor], ['agents/call-receiver', 'Call Receiver', Cpu],
+   ['delegator', 'DELEGATOR', Network], ['agents/codepartner', 'CODEPARTNER', Code2],
+    ['agents/research', 'RESEARCHIX', FileText],
+   ['agents/observer', 'SCREENIX', Monitor], ['agents/call-receiver', 'Call Receiver', Cpu],
   ['chat', 'Main Chatbot', MessageSquare], ['studio', 'Agent Studio', Sparkles],
   ['my-agents', 'My Agents', Bot], ['explore', 'Explore Templates', Cpu],
-  ['tasks', 'Task History', Activity], ['packages', 'Packages', Box],
-  ['devices', 'Runtime & Devices', Monitor], ['knowledge', 'Knowledge', Database],
+   ['tasks', 'Task History', Activity], ['analytics', 'Performance', Activity], ['packages', 'Packages', Box],
+   ['devices', 'Runtime & Devices', Monitor],
   ['integrations', 'Integrations', Link2], ['settings', 'Settings', Settings],
 ] as const;
 const blankConfig = { name: '', description: '', instructions: 'Help the user accurately with the requested task.', mode: 'cloud', tools: ['text.generate'], maxSteps: 6, timeout: 120 };
@@ -31,7 +37,7 @@ const templates = [
 
 function currentPage() {
   const path = window.location.pathname.slice(1);
-  return path === 'runtime' ? 'devices' : path === 'analytics' ? 'dashboard' : path || 'dashboard';
+  return path === 'runtime' ? 'devices' : path || 'dashboard';
 }
 export function LiveWorkspace() {
   const { navigate: osNavigate } = useOmnitrixOS();
@@ -68,12 +74,6 @@ export function LiveWorkspace() {
     osNavigate(`/${next}` as any);
     window.dispatchEvent(new CustomEvent('omnitrix-navigate'));
     window.scrollTo(0, 0);
-    if (next === 'daner') {
-      const daner = agents.find(a => a.builtinKey === 'daner');
-      if (daner?.status !== 'ACTIVE') {
-        void activateBuiltin('daner').catch(() => {});
-      }
-    }
   }
   useEffect(() => {
     request('/health').then(setHealth).catch(e => setError(e.message));
@@ -90,7 +90,7 @@ export function LiveWorkspace() {
     const [, d, f] = await Promise.all([refreshAgents(), request('/devices'), request('/files')]);
     if (currentUserId.current !== loadingUser) return;
     setDevices(d); setFiles(f);
-    const endpoint: Record<string, string> = { dashboard: '/dashboard', tasks: '/tasks', packages: '/packages', chat: '/conversations', integrations: '/integrations' };
+    const endpoint: Record<string, string> = { dashboard: '/dashboard', tasks: '/tasks', analytics: '/tasks', packages: '/packages', chat: '/conversations', integrations: '/integrations' };
     if (endpoint[page]) {
       const result = await request(endpoint[page]);
       if (currentUserId.current !== loadingUser) return;
@@ -149,8 +149,18 @@ export function LiveWorkspace() {
       {error && <div className="live-error" role="alert">{error}</div>}
       {notice && <div className="live-notice" role="status">{notice}</div>}
       {!health?.modelConfigured && <div className="live-info">Model provider needs setup. Add GEMINI_API_KEY to the server’s .env. Agent configuration, packages, and local file tasks work without a model key.</div>}
-      {page === 'daner' ? (
+       {page === 'delegator' ? (
+         <React.Suspense fallback={<p role="status">Loading DELEGATOR mission control...</p>}><DelegatorWorkspace /></React.Suspense>
+       ) : page === 'agents/observer' ? (
+         <React.Suspense fallback={<p role="status">Loading SCREENIX…</p>}><ScreenixWorkspace /></React.Suspense>
+       ) : page === 'daner' ? (
         <React.Suspense fallback={<p role="status">Loading DANER workspace...</p>}><DanerWorkspacePage /></React.Suspense>
+      ) : page === 'agents/call-receiver' ? (
+        <React.Suspense fallback={<p role="status">Loading AI Call Receiver...</p>}><CallReceiverWorkspacePage /></React.Suspense>
+      ) : page === 'agents/codepartner' ? (
+       <React.Suspense fallback={<p role="status">Loading CODEPARTNER IDE...</p>}><CodePartnerWorkspacePage /></React.Suspense>
+       ) : page === 'agents/research' ? (
+         <React.Suspense fallback={<p role="status">Initializing RESEARCHIX...</p>}><ResearchixWorkspace /></React.Suspense>
       ) : (
         isAgentPage && (workspaceAgent ? <AgentWorkspace key={`${workspaceAgent.id}:${workspaceAgent.version}`} agent={workspaceAgent} onNavigate={go} onEdit={() => { setConfig(workspaceAgent.config); setEditing(workspaceAgent.id); go('studio'); }} /> : <div className="live-empty" role="status">{agentsLoading ? 'Loading your agent…' : 'Agent unavailable. Refresh or choose an agent from My Agents.'}</div>)
       )}
@@ -181,6 +191,15 @@ export function LiveWorkspace() {
         <button className="secondary" onClick={() => go(agentCatalog.find(d => d.key === a.builtinKey)?.route.slice(1) || `my-agents/${a.id}`)}>Open workspace</button>
       </div></article>)}</div>{!agents.length && empty('No agents yet. Build one in Agent Studio.')}{!!versions.length && <section className="live-card"><h2>Immutable version history</h2>{versions.map(v => <details key={v.id}><summary>Version {v.number} · {new Date(v.createdAt).toLocaleString()}</summary><pre>{JSON.stringify(v.config, null, 2)}</pre></details>)}</section>}</>}
       {page === 'tasks' && <><input aria-label="Filter tasks" placeholder="Filter by description or status…" value={filter} onChange={e => setFilter(e.target.value)} />{(data.tasks || []).filter((t: any) => `${t.input} ${t.status}`.toLowerCase().includes(filter.toLowerCase())).map(taskView)}{!data.tasks?.length && empty('No tasks yet. Start a task in DANER.')}</>}
+      {page === 'analytics' && <section className="live-card"><p className="eyebrow">PERFORMANCE</p><h2>Task execution overview</h2><div className="live-stats">{[
+        ['Total tasks', (data.analytics || []).length],
+        ['Completed', (data.analytics || []).filter((task: any) => task.status === 'COMPLETED').length],
+        ['Failed', (data.analytics || []).filter((task: any) => task.status === 'FAILED').length],
+        ['In progress', (data.analytics || []).filter((task: any) => ['QUEUED', 'RUNNING', 'AWAITING_APPROVAL'].includes(task.status)).length],
+      ].map(([label, value]) => <article className="live-card" key={label}><small>{label}</small><strong>{value}</strong></article>)}</div>
+        <h3 className="mt-5">Recent task durations</h3>{(data.analytics || []).slice(0, 8).map((task: any) => <div className="live-list-row" key={task.id}><Activity size={16} /><span className="truncate">{task.input}</span><span className="live-badge">{task.status}</span><small>{task.createdAt ? new Date(task.createdAt).toLocaleString() : ''}</small></div>)}
+        {!data.analytics?.length && empty('Performance data will appear after you run tasks.')}
+      </section>}
       {page === 'chat' && <div className="live-columns chat-columns"><section className="live-card"><h2>Conversations</h2>{button('New conversation', async () => { setConversation(await request('/conversations', 'POST', {})); await load(); })}{(data.chat || []).map((c: any) => <button key={c.id} className="live-thread secondary" onClick={() => setConversation(c)}>{c.title}</button>)}</section><section className="live-card"><h2>{conversation?.title || 'Main Chatbot'}</h2><div className="live-messages">{conversation?.messages.map((m: any, i: number) => <article className={`live-message ${m.role}`} key={i}><small>{m.role}</small><pre>{m.text}</pre></article>)}{!conversation && empty('Create or select a conversation.')}</div><form onSubmit={e => { e.preventDefault(); void act(async () => { const c = conversation || await request('/conversations', 'POST', {}); setConversation(await request(`/conversations/${c.id}/messages`, 'POST', { text: input })); setInput(''); await load(); }); }}><label>Message<textarea required value={input} onChange={e => setInput(e.target.value)} placeholder="Ask anything…" /></label><button disabled={busy}>{busy ? 'Thinking…' : 'Send message'}</button></form></section></div>}
       {page === 'packages' && <><p className="muted">Versioned JSON packages with SHA-256 integrity. Runtime also verifies provenance against your account’s saved version.</p><div className="live-grid">{(data.packages || []).map((p: any) => <article className="live-card" key={p.id}><Box className="lime" /><h2>{p.name}</h2><p>Version {p.version} · {p.payload.config.mode}</p><small>SHA-256</small><code className="live-hash">{p.checksum}</code><a className="live-button" href={`/api/v1/packages/${p.id}/download`}>Download .omniagent</a></article>)}</div>{!data.packages?.length && empty('Export an agent from My Agents to create a package.')}</>}
       {page === 'devices' && <><section className="live-card"><h2>Connect desktop Runtime</h2><p>The Runtime CLI executes approved file operations on the machine where it runs.</p><label>Device name<input value={filename} onChange={e => setFilename(e.target.value)} placeholder="My desktop" /></label>{button('Issue device credential', async () => { const d = await request('/devices/register', 'POST', { name: filename }); setDeviceToken(d.token); await load(); })}{deviceToken && <div className="live-notice"><p>Copy this token now. It is shown only in this session.</p><code className="live-hash">{deviceToken}</code><button className="secondary" onClick={() => setDeviceToken('')}>Hide token</button></div>}

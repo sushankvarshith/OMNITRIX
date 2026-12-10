@@ -325,24 +325,33 @@ async def browser_search_web(query: str, engine: str = "duckduckgo", **kwargs) -
                         titles = re.findall(r"<title>(.*?)</title>", arx.text, re.S)[1:6]
                         summaries = re.findall(r"<summary>(.*?)</summary>", arx.text, re.S)[:5]
                         links = re.findall(r"<id>(http://arxiv\.org/abs/.*?)</id>", arx.text)[:5]
-                        items = [
-                            f"- {' '.join(py_html.unescape(t).split())} ({links[i] if i < len(links) else ''}): {' '.join(py_html.unescape(summaries[i]).split())[:180]}"
+                        structured = [
+                            {
+                                "title": " ".join(py_html.unescape(t).split()),
+                                "url": links[i] if i < len(links) else "",
+                            }
                             for i, t in enumerate(titles)
                         ]
+                        items = [
+                            f"- {s['title']} ({s['url']}): {' '.join(py_html.unescape(summaries[i]).split())[:180]}"
+                            for i, s in enumerate(structured)
+                        ]
                         if items:
-                            return {"success": True, "url": "https://arxiv.org", "title": f"arXiv: {q}", "content": "\n".join(items)}
+                            return {"success": True, "url": "https://arxiv.org", "title": f"arXiv: {q}", "content": "\n".join(items), "results": structured}
 
                 resp = await client.get(f"https://html.duckduckgo.com/html/?q={quote_plus(q)}")
                 if resp.status_code == 200 and resp.text:
                     links = re.findall(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', resp.text, re.S)
                     snippets = re.findall(r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>', resp.text, re.S)
                     results = []
+                    structured_ddg = []
                     for i, (href, title_html) in enumerate(links[:6]):
                         title_txt = re.sub(r"<[^>]+>", "", py_html.unescape(title_html)).strip()
                         snip_txt = re.sub(r"<[^>]+>", "", py_html.unescape(snippets[i])).strip() if i < len(snippets) else ""
                         results.append(f"{i+1}. {title_txt} ({href})\n   {snip_txt}")
+                        structured_ddg.append({"title": title_txt, "url": href})
                     if results:
-                        return {"success": True, "url": f"https://duckduckgo.com/?q={quote_plus(q)}", "title": f"Search: {q}", "content": "\n".join(results)}
+                        return {"success": True, "url": f"https://duckduckgo.com/?q={quote_plus(q)}", "title": f"Search: {q}", "content": "\n".join(results), "results": structured_ddg}
         except Exception as e:
             logger.debug("Fast HTTP search failed, falling back to Playwright: %s", e)
 

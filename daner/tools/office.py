@@ -4,9 +4,11 @@ Supports Word (.docx), PowerPoint (.pptx), Excel (.xlsx), PDF reading/merging,
 and DOCX-to-PDF conversion.
 """
 import csv
+import html
 import logging
 import os
 from pathlib import Path
+import zipfile
 from typing import Any
 
 from daner.tools.desktop import _is_authorized_path, resolve_user_path
@@ -21,7 +23,7 @@ def _check_path(file_path: str) -> dict | None:
 
 
 def office_create_word_doc(file_path: str, title: str, sections: list[dict[str, str]], **kwargs) -> dict:
-    """Create a .docx document (falls back to .md if python-docx is unavailable)."""
+    """Create a real .docx document, with a standard-library fallback."""
     err = _check_path(file_path)
     if err:
         return err
@@ -39,15 +41,45 @@ def office_create_word_doc(file_path: str, title: str, sections: list[dict[str, 
         doc.save(str(out))
         return {"success": True, "path": str(out), "format": "docx"}
     except ImportError:
-        md_path = out.with_suffix(".md")
-        lines = [f"# {title}\n"]
+        # python-docx is optional in lightweight installations. Build the
+        # minimal Office Open XML package directly so the requested .docx
+        # path is still a genuine Word document.
+        def paragraph(text: str, bold: bool = False) -> str:
+            escaped = html.escape(str(text), quote=False)
+            run_props = "<w:rPr><w:b/></w:rPr>" if bold else ""
+            return f"<w:p><w:r>{run_props}<w:t xml:space=\"preserve\">{escaped}</w:t></w:r></w:p>"
+
+        body = paragraph(title, True)
         for sec in sections:
             if sec.get("heading"):
-                lines.append(f"## {sec['heading']}\n")
+                body += paragraph(sec["heading"], True)
             if sec.get("body"):
-                lines.append(f"{sec['body']}\n")
-        md_path.write_text("\n".join(lines), encoding="utf-8")
-        return {"success": True, "path": str(md_path), "format": "markdown_fallback"}
+                for line in str(sec["body"]).splitlines() or [""]:
+                    body += paragraph(line)
+        document = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{body}<w:sectPr/></w:body></w:document>"
+        )
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '</Types>'
+        )
+        relationships = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            '</Relationships>'
+        )
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr("[Content_Types].xml", content_types)
+            package.writestr("_rels/.rels", relationships)
+            package.writestr("word/document.xml", document)
+        return {"success": True, "path": str(out), "format": "docx", "fallback": "standard_library"}
     except Exception as e:
         return {"success": False, "error": str(e)}
 

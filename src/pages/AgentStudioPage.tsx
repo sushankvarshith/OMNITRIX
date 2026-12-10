@@ -6,6 +6,9 @@ import {
   Save,
   ShieldCheck,
   Sparkles,
+  Upload,
+  Link2,
+  X,
 } from 'lucide-react';
 import { EXPLORE_AGENT_CATALOG } from '../data/osSeedData';
 import { omnitrixApi } from '../services/omnitrixApi';
@@ -90,6 +93,9 @@ export const AgentStudioPage: React.FC = () => {
 
   const [mode, setMode] = useState<'prompt' | 'generating' | 'editor'>('prompt');
   const [promptText, setPromptText] = useState('');
+  const [referenceUrlsText, setReferenceUrlsText] = useState('');
+  const [referenceFiles, setReferenceFiles] = useState<{ name: string; content: string }[]>([]);
+  const [referenceError, setReferenceError] = useState<string | null>(null);
   const [genStepIdx, setGenStepIdx] = useState(0);
   const [genError, setGenError] = useState<string | null>(null);
 
@@ -119,7 +125,11 @@ export const AgentStudioPage: React.FC = () => {
 
     try {
       const started = Date.now();
-      const generated = await omnitrixApi.generateAgent(promptText.trim());
+      const generated = await omnitrixApi.generateAgent({
+        prompt: promptText.trim(),
+        references: referenceFiles,
+        referenceUrls: referenceUrlsText.split(/\r?\n/).map((url) => url.trim()).filter(Boolean),
+      });
       recordMeasuredUsage(260, Date.now() - started);
 
       const validSymbols = new Set<AgentSymbolId>([
@@ -255,6 +265,65 @@ export const AgentStudioPage: React.FC = () => {
           placeholder="Example: Create an AI agent that researches technical topics, compares reliable sources, and generates structured reports with citations."
           className="w-full p-4 rounded-2xl bg-[#080C10]/95 border border-[#008CFF]/45 text-sm text-[#F2F6F8] placeholder:text-[#94A4AE] focus:outline-none focus:border-[#B6FF12]"
         />
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-2xl border border-white/10 bg-[#080C10]/80 p-4 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#F2F6F8]">
+              <Upload className="w-4 h-4 text-[#B6FF12]" /> Add reference files
+            </div>
+            <p className="text-[11px] text-[#94A4AE]">Text, Markdown, PDF-free source files, JSON, CSV, or code · max 5 files, 100 KB each.</p>
+            <input
+              type="file"
+              multiple
+              accept=".txt,.md,.markdown,.json,.csv,.html,.htm,.xml,.yaml,.yml,.js,.jsx,.ts,.tsx,.py,.go,.rs,.java,.css,.sql,.sh,.toml"
+              onChange={async (event) => {
+                setReferenceError(null);
+                const selected = Array.from(event.target.files ?? []);
+                if (selected.length + referenceFiles.length > 5) {
+                  setReferenceError('You can add up to five files.');
+                  event.target.value = '';
+                  return;
+                }
+                try {
+                  const additions = await Promise.all(selected.map(async (file) => {
+                    if (file.size > 100_000) throw new Error(`${file.name} exceeds the 100 KB limit.`);
+                    return { name: file.name, content: await file.text() };
+                  }));
+                  setReferenceFiles((current) => [...current, ...additions]);
+                } catch (error) {
+                  setReferenceError(error instanceof Error ? error.message : 'Unable to read reference file.');
+                }
+                event.target.value = '';
+              }}
+              className="block w-full text-[11px] text-[#94A4AE] file:mr-3 file:rounded-lg file:border-0 file:bg-[#17212A] file:px-3 file:py-2 file:text-xs file:text-[#F2F6F8]"
+            />
+            {referenceFiles.map((file) => (
+              <div key={`${file.name}-${file.content.length}`} className="flex items-center justify-between gap-2 text-xs text-[#D9E2E8]">
+                <span className="truncate">{file.name}</span>
+                <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setReferenceFiles((items) => items.filter((item) => item !== file))} className="text-[#94A4AE] hover:text-white"><X className="w-4 h-4" /></button>
+              </div>
+            ))}
+          </div>
+          <label className="rounded-2xl border border-white/10 bg-[#080C10]/80 p-4 space-y-3">
+            <span className="flex items-center gap-2 text-xs font-semibold text-[#F2F6F8]">
+              <Link2 className="w-4 h-4 text-[#B6FF12]" /> Website or GitHub references
+            </span>
+            <span className="block text-[11px] text-[#94A4AE]">One public HTTPS URL per line · GitHub repositories use their README; file links import that file.</span>
+            <textarea
+              rows={3}
+              value={referenceUrlsText}
+              onChange={(event) => setReferenceUrlsText(event.target.value)}
+              placeholder={'https://github.com/owner/repository\nhttps://docs.example.com/guide'}
+              className="w-full resize-y rounded-xl border border-[#008CFF]/35 bg-[#05090D] p-3 text-xs text-[#F2F6F8] placeholder:text-[#65727C] focus:outline-none focus:border-[#B6FF12]"
+            />
+          </label>
+        </div>
+        {(referenceError || genError) && (
+          <div className="p-3 rounded-xl bg-[#24090B] border border-[#FF4545]/55 text-xs text-[#FFD0D0]">
+            {referenceError || genError}
+          </div>
+        )}
+        <p className="text-[10px] text-[#7F8D97]">References are imported as untrusted context. Private repositories and arbitrary code execution are not supported.</p>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">

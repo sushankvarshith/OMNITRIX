@@ -14,8 +14,8 @@ import type {
 export const EXPLORE_AGENT_CATALOG: ExploreTemplate[] = [
   {
     id: 'tpl-deep-research',
-    name: 'Deep Research Agent',
-    tagline: 'Multi-phase inquiry planning, source comparison, and cited markdown synthesis.',
+    name: 'RESEARCHIX',
+    tagline: 'Explore Beyond Answers — autonomous evidence research and cited report synthesis.',
     category: 'Research',
     symbol: 'orbital-research',
     workspaceRoute: '/agents/research',
@@ -31,9 +31,9 @@ export const EXPLORE_AGENT_CATALOG: ExploreTemplate[] = [
     requiredPermissions: ['ai.reasoning.deep', 'knowledge.read', 'export.report'],
     availability: 'Operational (Live Gemini)',
     availabilityNote:
-      'Operational for multi-phase synthesis via Gemini Core. External live web crawling activates when a Web Search integration is connected.',
+      'Operational via Gemini Core with bounded DuckDuckGo retrieval, source inspection, and report synthesis.',
     defaultInstructions:
-      'You are the OMNITRIX Deep Research Agent. Plan multi-angle investigations, compare evidence quality transparently, and cite sources without inventing unverified URLs.',
+      'You are RESEARCHIX. Plan multi-angle investigations, compare evidence quality transparently, and cite only retrieved sources.',
     defaultTools: ['research-planner', 'evidence-comparator', 'citation-validator', 'markdown-exporter'],
   },
   {
@@ -62,8 +62,8 @@ export const EXPLORE_AGENT_CATALOG: ExploreTemplate[] = [
   },
   {
     id: 'tpl-screen-observer',
-    name: 'Smart Screen Observer',
-    tagline: 'Optical UI analysis over uploaded screenshots or explicitly shared browser frames.',
+    name: 'SCREENIX',
+    tagline: 'Real-time spoken assistance for your explicitly shared screen.',
     category: 'Vision',
     symbol: 'optical-sensor',
     workspaceRoute: '/agents/observer',
@@ -71,7 +71,7 @@ export const EXPLORE_AGENT_CATALOG: ExploreTemplate[] = [
     executionModes: ['cloud', 'hybrid'],
     platforms: ['Web Cloud', 'Windows Runtime', 'macOS Runtime'],
     capabilities: [
-      'Screenshot visual diagnostics',
+      'Gemini Live visual explanation',
       'Authorized display-media frame capture',
       'UI element breakdown & next steps',
       'Persistent live-capture indicator',
@@ -79,7 +79,7 @@ export const EXPLORE_AGENT_CATALOG: ExploreTemplate[] = [
     requiredPermissions: ['vision.screenshot.read', 'display.capture.explicit_consent'],
     availability: 'Operational (Live Gemini)',
     availabilityNote:
-      'Operational with uploaded screenshots and browser getDisplayMedia() capture on supported desktop browsers.',
+      'Requires Gemini Live access and browser display and microphone permission.',
     defaultInstructions:
       'You are the OMNITRIX Smart Screen Observer. Analyze visual interfaces accurately, identify UI controls or errors, and recommend concise next steps.',
     defaultTools: ['vision-inspector', 'frame-sampler', 'ui-annotator'],
@@ -178,6 +178,40 @@ export const INITIAL_DEVICES: RegisteredDevice[] = [
 
 export const INITIAL_AGENTS: AgentRecord[] = [
   {
+    id: 'agt-delegator',
+    name: 'DELEGATOR',
+    description: 'One Command. Multiple Agents. Complete Execution.',
+    symbol: 'dna-core',
+    systemInstructions:
+      'You are DELEGATOR, the OMNITRIX bounded multi-agent supervisor. Coordinate registered capabilities, transfer structured results, verify outputs, and never claim unavailable actions occurred.',
+    modelProvider: 'Google Gemini',
+    model: 'gemini-4-hydrogen',
+    enabledTools: ['mission-planner', 'capability-registry', 'dependency-executor', 'result-validator'],
+    knowledgeIds: [],
+    supportedPlatforms: ['Web Cloud', 'Windows Runtime', 'macOS Runtime'],
+    executionMode: 'cloud',
+    memoryPolicy: 'session',
+    maxSteps: 6,
+    timeoutSec: 120,
+    permissions: ['ai.reasoning.deep', 'task.plan.write', 'approval.boundary'],
+    status: 'Cloud Activated',
+    currentVersion: '1.0.0',
+    versions: [
+      {
+        version: '1.0.0',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        changelog: 'Added bounded multi-agent mission orchestration with verified execution events.',
+        immutable: true,
+        model: 'gemini-4-hydrogen',
+        executionMode: 'cloud',
+        permissions: ['ai.reasoning.deep', 'task.plan.write', 'approval.boundary'],
+      },
+    ],
+    installedDeviceIds: ['dev-cloud-core'],
+    lastActivityAt: null,
+    logs: [],
+  },
+  {
     id: 'agt-daner',
     name: 'DANER',
     description: 'Autonomous action intelligence — converts natural requests into inspectable multi-step plans with approval boundaries.',
@@ -221,7 +255,7 @@ export const INITIAL_AGENTS: AgentRecord[] = [
   },
   {
     id: 'agt-deep-research',
-    name: 'Deep Research Agent',
+    name: 'RESEARCHIX',
     description: 'Multi-phase inquiry planning, comparative evidence analysis, and cited markdown synthesis.',
     symbol: 'orbital-research',
     systemInstructions: EXPLORE_AGENT_CATALOG[0].defaultInstructions,
@@ -255,7 +289,7 @@ export const INITIAL_AGENTS: AgentRecord[] = [
         id: 'log-dr-1',
         timestamp: '2026-12-01T10:00:00.000Z',
         level: 'info',
-        message: 'Deep Research Agent v2.4.0 cloud-activated in isolated workspace.',
+        message: 'RESEARCHIX v2.4.0 cloud-activated in isolated workspace.',
       },
     ],
     sourceTemplateId: 'tpl-deep-research',
@@ -305,8 +339,8 @@ export const INITIAL_AGENTS: AgentRecord[] = [
   },
   {
     id: 'agt-screen-observer',
-    name: 'Smart Screen Observer',
-    description: 'Optical UI diagnostics over uploaded screenshots or explicitly shared browser display frames.',
+    name: 'SCREENIX',
+    description: 'Live visual and voice guidance for an explicitly shared tab, window or display.',
     symbol: 'optical-sensor',
     systemInstructions: EXPLORE_AGENT_CATALOG[2].defaultInstructions,
     modelProvider: 'Google Gemini',

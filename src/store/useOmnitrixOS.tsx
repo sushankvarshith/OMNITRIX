@@ -114,6 +114,7 @@ const VALID_ROUTES = new Set<OsRoute>([
   '/',
   '/dashboard',
   '/daner',
+  '/delegator',
   '/chat',
   '/studio',
   '/explore',
@@ -121,6 +122,7 @@ const VALID_ROUTES = new Set<OsRoute>([
   '/agents/tutor',
   '/agents/observer',
   '/agents/call-receiver',
+  '/agents/codepartner',
   '/my-agents',
   '/runtime',
   '/devices',
@@ -321,7 +323,7 @@ export const OmnitrixOSProvider: React.FC<{ children: React.ReactNode }> = ({
     setSelectedAgentId(nextAgentId);
     const url = to === '/my-agents' && nextAgentId ? `/my-agents/${nextAgentId}` : to;
     if (window.location.pathname !== url) {
-      window.history.pushState({}, '', url);
+      window.history.pushState({ ...(window.history.state ?? {}), omnitrixPreviousPath: window.location.pathname }, '', url);
     }
   }, []);
 

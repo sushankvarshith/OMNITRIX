@@ -3,7 +3,7 @@ import { ArrowRight, Check, Cpu, Eye, EyeOff, Fingerprint, LockKeyhole, ShieldCh
 import { request } from '../services/liveApi';
 import './auth.css';
 
-type User = { id: string; name: string; email: string };
+type User = { id: string; name: string; email: string; isDemo?: boolean };
 const AuthContext = createContext<{ user: User; signOut: () => Promise<void>; clearSession: () => void } | null>(null);
 export function useAuth() {
   const context = useContext(AuthContext);
@@ -19,7 +19,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [sessionError, setSessionError] = useState('');
   const [mode, setMode] = useState(window.location.pathname === '/register' ? 'register' : 'login');
   const generation = useRef(0);
-  const desiredPath = useRef(authPaths.has(window.location.pathname) ? '/dashboard' : window.location.pathname);
+  const initialRedirect = new URLSearchParams(window.location.search).get('redirect');
+  const desiredPath = useRef(
+    authPaths.has(window.location.pathname)
+      ? (initialRedirect && initialRedirect.startsWith('/') && !initialRedirect.startsWith('//') ? initialRedirect : '/dashboard')
+      : window.location.pathname
+  );
   function route(path: string) {
     window.history.replaceState({}, '', path);
   }
@@ -44,7 +49,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       if ((error as any).status !== 401) setSessionError('Unable to verify your session. Check your connection and try again.');
       const register = window.location.pathname === '/register';
       setMode(register ? 'register' : 'login');
-      route(register ? '/register' : '/login');
+      route(`${register ? '/register' : '/login'}${window.location.search}`);
     } finally {
       if (current === generation.current) setChecking(false);
     }
@@ -71,7 +76,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     };
   }, []);
   if (checking) return <div className="auth-screen auth-loading" role="status"><div className="auth-mark"><Cpu size={30} /></div><p>Verifying your secure session…</p></div>;
-  if (!user) return <AccessPage mode={mode} sessionError={sessionError} onMode={next => { setMode(next); setSessionError(''); route(next === 'register' ? '/register' : '/login'); }} onSuccess={identity => {
+  if (!user) return <AccessPage mode={mode} desiredRoute={desiredPath.current} sessionError={sessionError} onMode={next => { setMode(next); setSessionError(''); route(next === 'register' ? '/register' : '/login'); }} onSuccess={identity => {
     generation.current++;
     route(desiredPath.current.startsWith('/') && !desiredPath.current.startsWith('//') ? desiredPath.current : '/dashboard');
     setUser(identity); setSessionError('');
@@ -81,21 +86,65 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   </AuthContext.Provider>;
 }
 
-function AccessPage({ mode, sessionError, onMode, onSuccess }: { mode: string; sessionError: string; onMode: (mode: string) => void; onSuccess: (user: User) => void }) {
+function AccessPage({ mode, desiredRoute, sessionError, onMode, onSuccess }: { mode: string; desiredRoute: string; sessionError: string; onMode: (mode: string) => void; onSuccess: (user: User) => void }) {
   const register = mode === 'register';
+  const redirectParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('redirect') || '' : '';
+  const isCodePartnerEntry = desiredRoute.startsWith('/agents/codepartner') || redirectParam.startsWith('/agents/codepartner') || (typeof window !== 'undefined' && window.location.pathname.startsWith('/agents/codepartner'));
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleConfigured, setGoogleConfigured] = useState<boolean | null>(null);
+  const [prototypeMode, setPrototypeMode] = useState<boolean>(false);
+  const [showLegal, setShowLegal] = useState<'privacy' | 'terms' | null>(null);
   const [error, setError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     setError(''); setPassword(''); setConfirm(''); setVisible(false);
-    document.title = `${register ? 'Create account' : 'Sign in'} — OMNITRIX`;
+    document.title = isCodePartnerEntry ? 'Welcome to CODEPARTNER — OMNITRIX' : `${register ? 'Create account' : 'Sign in'} — OMNITRIX`;
     heading.current?.focus();
-  }, [mode]);
+    const qs = new URLSearchParams(window.location.search);
+    const oauthErr = qs.get('oauth_error');
+    if (oauthErr) setError(`Google authentication failed (${oauthErr.replaceAll('_', ' ')}). Please try again.`);
+    fetch('/api/v1/health')
+      .then((r) => r.json())
+      .then((d) => {
+        setGoogleConfigured(Boolean(d?.googleOauthConfigured));
+        setPrototypeMode(Boolean(d?.codepartnerPrototypeMode));
+      })
+      .catch(() => {
+        setGoogleConfigured(false);
+        setPrototypeMode(false);
+      });
+  }, [mode, isCodePartnerEntry]);
+  async function enterDemoWorkspace(overrideEmail?: string) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      // Prototype mode never sends, validates, logs, or stores passwords.
+      const cleanEmail = (overrideEmail || '').trim();
+      const result = await request<{ user: User }>('/auth/demo-session', 'POST', cleanEmail ? { email: cleanEmail } : {});
+      document.title = 'CODEPARTNER — OMNITRIX';
+      onSuccess(result.user);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function startGoogleSignIn() {
+    if (!googleConfigured) {
+      setError('Google OAuth requires GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET on the server. Use OMNITRIX email sign-in below or configure Google OAuth credentials.');
+      return;
+    }
+    setGoogleBusy(true);
+    const target = isCodePartnerEntry ? '/agents/codepartner' : '/dashboard';
+    window.location.href = `/api/v1/auth/google/start?redirect=${encodeURIComponent(target)}`;
+  }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (busy) return;
@@ -106,6 +155,137 @@ function AccessPage({ mode, sessionError, onMode, onSuccess }: { mode: string; s
       document.title = 'OMNITRIX — Connected Intelligence';
       onSuccess(result.user);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+  if (isCodePartnerEntry) {
+    const handleCodePartnerSubmit = async (e: React.FormEvent) => {
+      if (prototypeMode) {
+        e.preventDefault();
+        await enterDemoWorkspace(email);
+        return;
+      }
+      await submit(e);
+    };
+    return (
+      <main className="min-h-screen w-full bg-[#080A0F] text-[#E8EDF5] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_20%,rgba(36,91,255,0.14),transparent_55%)]" aria-hidden="true" />
+        <div className="w-full max-w-[440px] rounded-2xl bg-[#11151D]/95 border border-[#252D39] backdrop-blur-xl p-6 sm:p-8 shadow-2xl relative z-10 space-y-5">
+          <div className="flex flex-col items-center text-center space-y-2.5">
+            <div className="relative w-16 h-16 flex items-center justify-center">
+              <div className="absolute inset-0 rounded-full border border-[#245BFF]/50 animate-spin" style={{ animationDuration: '9s' }} />
+              <div className="absolute inset-1.5 rounded-full border border-[#B8FF36]/40 border-dashed animate-spin" style={{ animationDuration: '6s', animationDirection: 'reverse' }} />
+              <div className="w-10 h-10 rounded-xl bg-[#171E29] border border-[#245BFF]/60 flex items-center justify-center text-[#B8FF36] font-mono font-bold text-sm">&lt;/&gt;</div>
+            </div>
+            <span className="text-[10px] font-mono tracking-[0.25em] uppercase text-[#8490A3]">OMNITRIX · CODEPARTNER</span>
+            <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold tracking-tight text-[#E8EDF5] focus:outline-none">Welcome to CODEPARTNER</h1>
+            <p className="text-xs text-[#8490A3]">Your intelligent development workspace.</p>
+            <p className="text-[11px] font-mono text-[#B8FF36]/90">Your Code. Your Vision. Your AI Partner.</p>
+            {prototypeMode && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#245BFF]/15 border border-[#245BFF]/40 text-[10px] font-mono text-[#E8EDF5]">
+                Prototype Demo Mode · No credentials stored
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={handleCodePartnerSubmit} className="space-y-3" aria-busy={busy}>
+            {!prototypeMode && register && (
+              <input aria-label="Full name" required minLength={2} maxLength={100} placeholder="Full name" value={name} onChange={e => setName(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg bg-[#080A0F] border border-[#252D39] text-sm text-[#E8EDF5] focus:outline-none focus:border-[#245BFF]" />
+            )}
+            <input
+              aria-label="Email address"
+              type={prototypeMode ? 'text' : 'email'}
+              required={!prototypeMode}
+              maxLength={254}
+              placeholder={prototypeMode ? 'demo@codepartner.local (optional)' : 'you@example.com'}
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              className="w-full h-10 px-3 rounded-lg bg-[#080A0F] border border-[#252D39] text-sm text-[#E8EDF5] focus:outline-none focus:border-[#245BFF]"
+            />
+            <div className="relative">
+              <input
+                aria-label="Password"
+                type={visible ? 'text' : 'password'}
+                required={!prototypeMode}
+                minLength={prototypeMode ? undefined : 10}
+                maxLength={128}
+                placeholder={prototypeMode ? 'Demo access (not verified or stored)' : 'Password (min 10 chars)'}
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                className="w-full h-10 pl-3 pr-10 rounded-lg bg-[#080A0F] border border-[#252D39] text-sm text-[#E8EDF5] focus:outline-none focus:border-[#245BFF]"
+              />
+              <button
+                type="button"
+                aria-label={visible ? 'Hide password' : 'Show password'}
+                onClick={() => setVisible(v => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8490A3] hover:text-[#E8EDF5] cursor-pointer"
+              >
+                {visible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            {!prototypeMode && register && (
+              <input aria-label="Confirm password" type={visible ? 'text' : 'password'} required minLength={10} maxLength={128} placeholder="Confirm password" value={confirm} onChange={e => setConfirm(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg bg-[#080A0F] border border-[#252D39] text-sm text-[#E8EDF5] focus:outline-none focus:border-[#245BFF]" />
+            )}
+            {(error || sessionError) && <div className="text-xs text-[#EF4444] bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg px-3 py-2" role="alert">{error || sessionError}</div>}
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button type="submit" disabled={busy} className="flex-1 h-10 rounded-xl bg-[#245BFF] hover:bg-[#1E4FE0] text-white font-semibold text-sm cursor-pointer disabled:opacity-60">
+                {busy ? 'Entering…' : prototypeMode ? 'Sign In' : register ? 'Create Account' : 'Sign In'}
+              </button>
+              {prototypeMode && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void enterDemoWorkspace()}
+                  className="flex-1 h-10 rounded-xl bg-[#B8FF36] hover:bg-[#c8ff62] text-[#080A0F] font-semibold text-sm cursor-pointer disabled:opacity-60"
+                >
+                  Continue to Demo
+                </button>
+              )}
+            </div>
+          </form>
+
+          <button
+            type="button"
+            disabled={googleBusy || busy || (prototypeMode && !googleConfigured)}
+            onClick={startGoogleSignIn}
+            className="w-full h-10 rounded-xl bg-[#171E29] hover:bg-[#1D2634] border border-[#252D39] text-[#E8EDF5] font-medium text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.7 12.3c0-.8-.1-1.6-.2-2.4H12v4.6h6.6c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.6-5.2 3.6-8.8z"/><path fill="#34A853" d="M12 24c3.3 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.9-2.1-6.8-5H1.1v3.1C3.1 21.3 7.2 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.1C.4 8.2 0 10 0 12s.4 3.8 1.1 5.4l4.1-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.4.6 4.6 1.8l3.5-3.5C18 1.1 15.3 0 12 0 7.2 0 3.1 2.7 1.1 6.6l4.1 3.1c.9-2.9 3.6-4.9 6.8-4.9z"/></svg>
+            {googleBusy
+              ? 'Redirecting to Google…'
+              : googleConfigured === false
+                ? 'Continue with Google (Unavailable in prototype mode)'
+                : 'Continue with Google'}
+          </button>
+
+          <div className="flex items-center justify-between text-[11px] text-[#8490A3] pt-1">
+            {!prototypeMode ? (
+              <button type="button" onClick={() => onMode(register ? 'login' : 'register')} className="hover:text-[#E8EDF5] underline cursor-pointer">
+                {register ? 'Already have an account? Sign in' : 'New here? Create account'}
+              </button>
+            ) : (
+              <span className="text-[10px] font-mono text-[#8490A3]">Demo workspace session</span>
+            )}
+            <button type="button" onClick={() => { window.history.replaceState({}, '', '/'); window.location.href = '/'; }} className="hover:text-[#B8FF36] cursor-pointer">
+              Return to OMNITRIX
+            </button>
+          </div>
+          <div className="flex items-center justify-center gap-4 text-[10px] text-[#8490A3] border-t border-[#252D39] pt-3">
+            <button type="button" onClick={() => setShowLegal('privacy')} className="hover:text-[#E8EDF5] cursor-pointer">Privacy Policy</button>
+            <button type="button" onClick={() => setShowLegal('terms')} className="hover:text-[#E8EDF5] cursor-pointer">Terms of Service</button>
+          </div>
+          {showLegal && (
+            <div className="text-[11px] text-[#8490A3] bg-[#171E29] border border-[#252D39] rounded-lg p-3 space-y-1">
+              <div className="flex justify-between text-[#E8EDF5] font-semibold">
+                <span>{showLegal === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}</span>
+                <button type="button" onClick={() => setShowLegal(null)} className="text-xs cursor-pointer">Close</button>
+              </div>
+              <p>{showLegal === 'privacy' ? 'Projects, conversations, and optional encrypted provider keys are strictly isolated per user account with HttpOnly session cookies.' : 'Workspace code executes inside isolated per-project directories subject to server quotas and safety policies.'}</p>
+            </div>
+          )}
+        </div>
+      </main>
+    );
   }
   return <main className="auth-screen">
     <section className="auth-story" aria-label="Welcome to OMNITRIX">

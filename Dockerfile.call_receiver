@@ -1,0 +1,16 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY call_receiver/requirements.txt ./call_receiver/requirements.txt
+RUN pip install --no-cache-dir -r call_receiver/requirements.txt
+
+COPY call_receiver ./call_receiver
+
+ENV PYTHONPATH=/app \
+    CALL_RECEIVER_HOST=0.0.0.0 \
+    CALL_RECEIVER_PORT=8742
+
+EXPOSE 8742
+
+CMD ["uvicorn", "call_receiver.main:app", "--host", "0.0.0.0", "--port", "8742"]

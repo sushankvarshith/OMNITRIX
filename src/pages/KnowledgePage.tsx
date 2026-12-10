@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { FileText, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, FileText, Trash2 } from 'lucide-react';
 import { useOmnitrixOS } from '../store/useOmnitrixOS';
 import type { KnowledgeDocument } from '../types/os';
 import {
@@ -12,6 +12,9 @@ import {
   OmniStatusIndicator,
   useOmniToast,
 } from '../components/ui/OmniKit';
+import { request } from '../services/liveApi';
+
+type MissionFile = { id: string; name: string; content: string; createdAt: string };
 
 export const KnowledgePage: React.FC = () => {
   const {
@@ -26,6 +29,13 @@ export const KnowledgePage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('All');
   const [selectedDocId, setSelectedDocId] = useState(knowledgeDocs[0]?.id ?? '');
+  const [missionFiles, setMissionFiles] = useState<MissionFile[]>([]);
+
+  useEffect(() => {
+    void request<MissionFile[]>('/files')
+      .then(files => setMissionFiles(files.filter(file => /^DELEGATOR student report/i.test(file.name))))
+      .catch(() => setMissionFiles([]));
+  }, []);
 
   const filtered = useMemo(() => {
     return knowledgeDocs.filter((d) => {
@@ -97,6 +107,33 @@ export const KnowledgePage: React.FC = () => {
           label="Drag and drop documents (.txt, .md, .json, .csv) to index into Knowledge Vault"
           onFilesSelected={(fl) => void handleUpload(fl)}
         />
+      </OmniGlassPanel>
+
+      <OmniGlassPanel accent="lime" className="p-5 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-sm font-bold tracking-wider text-[#F2F6F8]">MISSION DELIVERABLES</h2>
+            <p className="text-xs text-[#94A4AE] mt-1">Documents created by DELEGATOR are stored here and can also be downloaded to your browser’s Downloads folder.</p>
+          </div>
+          <FileText className="text-[#B6FF12]" size={20} />
+        </div>
+        {!missionFiles.length ? (
+          <p className="text-xs text-[#94A4AE]">Completed document missions will appear here.</p>
+        ) : (
+          <div className="grid gap-2">
+            {missionFiles.map(file => (
+              <div key={file.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#B6FF12]/25 bg-[#0b1712] p-3">
+                <div className="min-w-0">
+                  <strong className="block truncate text-xs text-[#F2F6F8]">{file.name}</strong>
+                  <small className="text-[#94A4AE]">{new Date(file.createdAt).toLocaleString()} · {file.content.length.toLocaleString()} characters</small>
+                </div>
+                <a className="inline-flex items-center gap-2 rounded-lg border border-[#B6FF12]/50 px-3 py-1.5 text-xs text-[#B6FF12] hover:bg-[#B6FF12]/10" href={`/api/v1/files/${file.id}/download`} download>
+                  <Download size={13} /> Download
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
       </OmniGlassPanel>
 
       {filtered.length === 0 ? (
